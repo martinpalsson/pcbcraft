@@ -274,7 +274,7 @@ a second connectivity graph. [Differential pair records](../formats/net-registry
 retain explicit positive and negative net UUIDs and stored review intent. This
 is storage and inspection only, not pair authoring or routing.
 [Length-matching groups](../formats/matching-groups.md) record board-scoped sets of
-persistent nets with an optional reference member and an absolute or reference-relative
+persistent nets, or of signal paths through series parts, with an optional reference member and an absolute or reference-relative
 tolerance, authored through shared headless/live MCP commands with Undo, dry runs and
 named refusals. They are saved in `board.json` without a format change.
 `pcb.matching_group_report` evaluates them read-only against routed lengths: each
