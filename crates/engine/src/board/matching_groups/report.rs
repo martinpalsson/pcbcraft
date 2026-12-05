@@ -9,9 +9,16 @@
 //! unless the measured members already prove a mismatch.
 
 use super::{MatchingGroup, Member, Tolerance};
-use crate::{CommandError, Session, board::route_length::MemberLength};
+use crate::{
+    CommandError, Project, Session,
+    board::{
+        route_length::MemberLength,
+        view::{BoardTarget, BoardView},
+    },
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use uuid::Uuid;
 
 /// Evaluate a board's matching groups, or one group, against the routed lengths.
 pub const REPORT: &str = "pcb.matching_group_report";
@@ -114,6 +121,45 @@ fn conventions() -> Value {
     })
 }
 
+/// Measure each distinct member once, a net between its two pads and a path through its
+/// series parts, on the addressed board.
+fn measure_members<'a>(
+    project: &Project,
+    view: BoardView<'_>,
+    target: BoardTarget,
+    members: impl Iterator<Item = &'a Member>,
+) -> BTreeMap<Member, MemberLength> {
+    let mut lengths: BTreeMap<Member, MemberLength> = BTreeMap::new();
+    for member in members {
+        lengths.entry(*member).or_insert_with(|| match *member {
+            Member::Net { net } => crate::board::route_length::measure_two_pad_net(project, view, net),
+            Member::Path { from, to } => {
+                crate::board::route_length::measure_path_member(project, view, json!(target), &from.geometry_name(), &to.geometry_name())
+            }
+        });
+    }
+    lengths
+}
+
+/// The group with UUID `id` on the project's board, or `NotFound`. Groups are found by their
+/// stable UUID only, never by name.
+pub(crate) fn find_group(project: &Project, id: Uuid) -> Result<&MatchingGroup, CommandError> {
+    project.board.matching_groups.iter().find(|group| group.id == id).ok_or_else(|| CommandError::NotFound("Unknown matching group.".into()))
+}
+
+/// Evaluate one group exactly as `pcb.matching_group_report` does, returning its report row
+/// and the measurement of each member, so a caller such as the length tuner reads the same
+/// target and member lengths the report shows.
+pub(crate) fn evaluate_group(
+    project: &Project,
+    view: BoardView<'_>,
+    target: BoardTarget,
+    group: &MatchingGroup,
+) -> (Value, BTreeMap<Member, MemberLength>) {
+    let lengths = measure_members(project, view, target, group.members.iter());
+    (evaluate(group, &lengths), lengths)
+}
+
 impl Session {
     /// Evaluate every matching group on the addressed board, or one `group`, against routed
     /// lengths without changing revision, history or saved bytes.
@@ -128,25 +174,11 @@ impl Session {
         let groups: Vec<&MatchingGroup> = match params.get("group").filter(|group| !group.is_null()) {
             Some(_) => {
                 let id = super::group_id(params)?;
-                let group = project
-                    .board
-                    .matching_groups
-                    .iter()
-                    .find(|group| group.id == id)
-                    .ok_or_else(|| CommandError::NotFound("Unknown matching group.".into()))?;
-                vec![group]
+                vec![find_group(project, id)?]
             }
             None => project.board.matching_groups.iter().collect(),
         };
-        let mut lengths: BTreeMap<Member, MemberLength> = BTreeMap::new();
-        for member in groups.iter().flat_map(|group| group.members.iter()) {
-            lengths.entry(*member).or_insert_with(|| match *member {
-                Member::Net { net } => crate::board::route_length::measure_two_pad_net(project, view, net),
-                Member::Path { from, to } => {
-                    crate::board::route_length::measure_path_member(project, view, json!(target), &from.geometry_name(), &to.geometry_name())
-                }
-            });
-        }
+        let lengths = measure_members(project, view, target, groups.iter().flat_map(|group| group.members.iter()));
         let reports: Vec<Value> = groups.iter().map(|group| evaluate(group, &lengths)).collect();
         Ok(json!({
             "revision": self.revision(),

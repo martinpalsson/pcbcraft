@@ -141,6 +141,10 @@ Both parameters are optional. Without `group` every group on the board is
 evaluated; an unknown `group` is `not_found`. A board without groups reports an
 empty list.
 
+To bring a short member to the target, give the group and member to
+[`pcb.tune_track_length`](../pcb/length-tuning.md#tuning-to-a-matching-group); it
+reads the target from this same evaluation.
+
 The reply carries `revision` and `matching_group_report` with `version` 1,
 `board`, `groups` and `conventions`. Each entry of `groups` has:
 

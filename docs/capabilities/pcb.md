@@ -94,7 +94,7 @@
   Parallel routes and pour-joined pads are `ambiguous`, never guessed; track inspection
   carries `length_nm`. See [Route length](../pcb/route-length.md).
 - `pcb.tune_track_length` replaces one straight segment with a 45° meander that adds a length
-  or reaches a net or pad-to-pad target, in one undo step, refusing bumps that would break
+  or reaches a net, pad-to-pad or matching-group target, in one undo step, refusing bumps that would break
   clearance. No canvas tool or differential-pair tuning yet. See [Length tuning](../pcb/length-tuning.md).
 - `pcb.measure_signal_path` measures one path from a pad to a pad across nets through two-pad
   series parts: each segment, each part's pad-centre span and the total. Two candidate chains,

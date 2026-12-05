@@ -477,12 +477,28 @@ pub(crate) struct MemberLength {
     pub stubs: usize,
     /// Footprint IDs of the series parts a signal path crosses, in walking order; empty for a net.
     pub series_parts: Vec<String>,
+    /// Tracks, arcs and vias on the measured path, over every segment; empty unless measured.
+    pub objects: Vec<Uuid>,
+    /// Whether `objects` lists the whole path; a long path's report lists only the first
+    /// objects of each segment.
+    pub objects_complete: bool,
 }
 
 impl MemberLength {
     /// A net that could not be measured, with its status and reasons.
     fn missing(name: Option<String>, status: &'static str, reasons: Vec<String>, pads: Vec<Value>) -> Self {
-        Self { name, status, reasons, pads, length_nm: None, with_vias_nm: None, stubs: 0, series_parts: Vec::new() }
+        Self {
+            name,
+            status,
+            reasons,
+            pads,
+            length_nm: None,
+            with_vias_nm: None,
+            stubs: 0,
+            series_parts: Vec::new(),
+            objects: Vec::new(),
+            objects_complete: false,
+        }
     }
 }
 
@@ -536,6 +552,8 @@ pub(crate) fn measure_two_pad_net(project: &Project, view: BoardView<'_>, net: U
         with_vias_nm: path["with_vias_nm"].as_i64(),
         stubs: path["stub_total"].as_u64().unwrap_or(0) as usize,
         series_parts: Vec::new(),
+        objects: path_objects(&path),
+        objects_complete: objects_complete(&path),
     }
 }
 
@@ -543,6 +561,16 @@ pub(crate) fn measure_two_pad_net(project: &Project, view: BoardView<'_>, net: U
 /// callers outside this module; see [`signal_path::signal_path`].
 pub(crate) fn signal_path_report(project: &Project, view: BoardView<'_>, board: Value, from: &str, to: &str) -> Result<Value, CommandError> {
     signal_path::signal_path(project, view, board, from, to, None)
+}
+
+/// The object UUIDs a path report lists in `objects`.
+fn path_objects(path: &Value) -> Vec<Uuid> {
+    path["objects"].as_array().into_iter().flatten().filter_map(|object| object.as_str()?.parse().ok()).collect()
+}
+
+/// Whether a path report's `objects` lists every object it counts in `object_total`.
+fn objects_complete(path: &Value) -> bool {
+    path["objects"].as_array().map(|objects| objects.len() as u64) == path["object_total"].as_u64()
 }
 
 /// The string list in one report field.
@@ -571,7 +599,8 @@ pub(crate) fn measure_path_member(project: &Project, view: BoardView<'_>, board:
     };
     let series_parts: Vec<String> =
         report["series_parts"].as_array().into_iter().flatten().filter_map(|part| part["footprint"].as_str().map(str::to_owned)).collect();
-    let stubs = report["segments"].as_array().into_iter().flatten().filter_map(|segment| segment["stub_total"].as_u64()).sum::<u64>() as usize;
+    let segments: Vec<&Value> = report["segments"].as_array().into_iter().flatten().collect();
+    let stubs = segments.iter().filter_map(|segment| segment["stub_total"].as_u64()).sum::<u64>() as usize;
     MemberLength {
         name: None,
         status,
@@ -581,6 +610,8 @@ pub(crate) fn measure_path_member(project: &Project, view: BoardView<'_>, board:
         with_vias_nm: report["with_vias_nm"].as_i64(),
         stubs,
         series_parts,
+        objects: segments.iter().copied().flat_map(path_objects).collect(),
+        objects_complete: !segments.is_empty() && segments.iter().copied().all(objects_complete),
     }
 }
 

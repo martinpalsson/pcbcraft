@@ -242,6 +242,8 @@ enum ParamKind {
     MatchingMembers,
     /// An optional matching-group reference member, or null.
     MatchingReference,
+    /// One matching-group member object, net or path.
+    MatchingMember,
     /// A matching-group length tolerance; its sign and bound are checked by the command.
     MatchingTolerance,
     TrackReplacements,
@@ -460,6 +462,7 @@ impl ParamKind {
             Self::TeardropEdits => board::teardrop::schema(),
             Self::MatchingMembers => board::matching_groups::members_schema(),
             Self::MatchingReference => board::matching_groups::reference_schema(),
+            Self::MatchingMember => board::matching_groups::member_schema(),
             Self::MatchingTolerance => board::matching_groups::tolerance_schema(),
             Self::PreviousRoute => {
                 let mut schema = board::track::path_schema();
@@ -895,6 +898,7 @@ impl ParamKind {
                 .map_err(|_| "must contain bounded add and remove lists with valid teardrop dimensions"),
             Self::MatchingMembers => board::matching_groups::validate_members_param(value),
             Self::MatchingReference => board::matching_groups::validate_reference_param(value),
+            Self::MatchingMember => board::matching_groups::validate_member_param(value),
             Self::MatchingTolerance => board::matching_groups::validate_tolerance_param(value),
             Self::ZoneOptions => serde_json::from_value::<board::zones::Options>(value.clone())
                 .map_err(|_| "must contain complete zone options")
@@ -2868,7 +2872,7 @@ const CATALOG: &[Command] = &[
     Command {
         id: TUNE_TRACK_LENGTH,
         title: "Tune Track Length",
-        summary: "Replace one straight track segment with a meander of 45-degree corners that adds a set length, or brings a net or a pad-to-pad path (measured as pcb.measure_routes does) to a target length, in one undo step through pcb.replace_track_path. Refused with the board unchanged if the segment is too short, the length falls outside the amplitude limits, or a bump would come within clearance of other copper or the board edge. Reports the bumps, the length added and the remaining error; dry_run changes nothing.",
+        summary: "Replace one straight track segment with a meander of 45-degree corners that adds a set length, brings a net or a pad-to-pad path (measured as pcb.measure_routes does) to a target length, or brings a matching-group member to its group's target, in one undo step through pcb.replace_track_path. Refused with the board unchanged if the segment is too short, the length falls outside the amplitude limits, or a bump would come within clearance of other copper or the board edge. Reports the bumps, the length added and the remaining error; dry_run changes nothing.",
         params: &[
             BOARD,
             EXPECTED_REVISION,
@@ -2876,18 +2880,30 @@ const CATALOG: &[Command] = &[
             Param {
                 name: "add_length_nm",
                 required: false,
-                summary: "Centerline length to add in integer nanometers; give this or target_length_nm",
+                summary: "Centerline length to add in integer nanometers; give exactly one of this, target_length_nm and group",
                 kind: ParamKind::RuleLength,
             },
             Param {
                 name: "target_length_nm",
                 required: false,
-                summary: "Routed length to reach in integer nanometers, for the net in target or between from and to; give this or add_length_nm",
+                summary: "Routed length to reach in integer nanometers, for the net in target or between from and to; give exactly one of this, add_length_nm and group",
                 kind: ParamKind::RuleLength,
             },
             Param { name: "target", required: false, summary: "Scoped net target whose length target_length_nm sets", kind: ParamKind::ClassTarget },
             Param { name: "from", required: false, summary: "Pad the measured path starts at; give with to", kind: ParamKind::PadAddress },
             Param { name: "to", required: false, summary: "Pad the measured path ends at; give with from", kind: ParamKind::PadAddress },
+            Param {
+                name: "group",
+                required: false,
+                summary: "Matching group UUID whose target, as pcb.matching_group_report computes it, the member is tuned to; give with member instead of add_length_nm or target_length_nm",
+                kind: ParamKind::ClassId,
+            },
+            Param {
+                name: "member",
+                required: false,
+                summary: "The group's member to tune, as stored: {\"kind\":\"net\",\"net\":<uuid>} or {\"kind\":\"path\",\"from\":<pad>,\"to\":<pad>}; the track must be on its measured path",
+                kind: ParamKind::MatchingMember,
+            },
             Param {
                 name: "amplitude_max_nm",
                 required: true,
