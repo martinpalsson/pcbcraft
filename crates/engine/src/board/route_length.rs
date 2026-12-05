@@ -432,8 +432,8 @@ fn path_report(topology: &mut Topology, from: &str, to: &str, layers: &[(Uuid, S
     }))
 }
 
-/// The board's layers with their names, in stackup order from the top; layers outside the
-/// stackup keep board order after it.
+/// The board's layers for report rows: copper in stackup order from the top,
+/// then layers outside the stackup in board order.
 fn stackup_layers(view: BoardView<'_>, topology: &Topology) -> Vec<(Uuid, String)> {
     let mut layers: Vec<(Uuid, String)> = view.layers().into_iter().map(|layer| (layer.id, layer.name)).collect();
     layers.sort_by_key(|(id, _)| topology.stackup.copper_position(*id).unwrap_or(usize::MAX));
@@ -571,6 +571,10 @@ impl Session {
         }))
     }
 }
+
+mod signal_path;
+
+pub use signal_path::MEASURE_SIGNAL_PATH;
 
 #[cfg(test)]
 mod tests;
