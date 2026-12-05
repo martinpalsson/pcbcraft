@@ -96,6 +96,10 @@
 - `pcb.tune_track_length` replaces one straight segment with a 45° meander that adds a length
   or reaches a net or pad-to-pad target, in one undo step, refusing bumps that would break
   clearance. No canvas tool or differential-pair tuning yet. See [Length tuning](../pcb/length-tuning.md).
+- `pcb.measure_signal_path` measures one path from a pad to a pad across nets through two-pad
+  series parts: each segment, each part's pad-centre span and the total. Two candidate chains,
+  a branching `through` list or a part with more than two pads are statuses with reasons. See
+  [Signal paths](../pcb/route-length.md#signal-paths-through-series-parts).
 - Closed outlines use even-odd nesting for cutouts. Meeting outlines form one union component and
   report `ambiguous_outline`, while disjoint cutouts stay cutouts.
 - Native background and browser incremental DRC support cancellation, stage progress, coalesced
@@ -275,6 +279,13 @@ commands. It survives undo, save/reopen and first-board creation without storing
 a second connectivity graph. [Differential pair records](../formats/net-registry-storage.md#differential-pair-records)
 retain explicit positive and negative net UUIDs and stored review intent. This
 is storage and inspection only, not pair authoring or routing.
+[Length-matching groups](../formats/matching-groups.md) record board-scoped sets of
+persistent nets, or of signal paths through series parts, with an optional reference member and an absolute or reference-relative
+tolerance, authored through shared headless/live MCP commands with Undo, dry runs and
+named refusals. They are saved in `board.json` without a format change.
+`pcb.matching_group_report` evaluates them read-only against routed lengths: each
+member's length, the target, the deviation and pass/fail, with unmeasurable members
+named. DRC and the router do not use them yet.
 [Net-class assignments](../formats/net-class-assignments.md)
 can be authored through shared commands, with retained origins, split inheritance,
 merge conflicts and protected class removal. [Class-aware routing, clearance

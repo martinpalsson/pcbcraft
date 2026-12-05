@@ -190,6 +190,88 @@ fn sheet_overview_mcp_reports_only_crossing_via_links() {
     assert_eq!(sheets[1]["via"], json!(["global_label", "hierarchical_label"]));
 }
 
+/// Matching-group edits and reads have live/headless parity: discovery, their own reports with
+/// inspection disabled, dry runs, named refusals in `details.reason`, modal refusal, stale
+/// revisions and the editor's ordinary Undo history.
+#[test]
+fn matching_group_commands_share_live_and_headless_behavior() {
+    use pcbcraft_engine::board::matching_groups as groups;
+    let mut setup = Session::default();
+    apply(&mut setup, "project.new", json!({"create_board":true}));
+    for (index, name) in ["RXD0", "RX_CLK"].into_iter().enumerate() {
+        apply(&mut setup, pcbcraft_engine::net_labels::ADD, json!({"name":name,"style":"local","x_nm":index as i64 * 2_540_000,"y_nm":0}));
+    }
+    let nets: Vec<Value> = setup.inspect()["project"]["net_registry"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| json!({"kind":"net","net":record["id"]}))
+        .collect();
+    assert_eq!(nets.len(), 2);
+    let snapshot = setup.snapshot().unwrap();
+    let mut headless = Headless::with_project(snapshot.clone());
+    let mut session = Session::default();
+    session.open_snapshot(snapshot.clone());
+    let mut editor = OpenEditor { session, blocked: false };
+    let catalog = headless.call("engine.commands", json!({})).unwrap();
+    for command in [groups::CREATE, groups::UPDATE, groups::REMOVE, groups::INSPECT] {
+        assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == command), "{command}");
+    }
+    let live_catalog = call_editor(&mut editor, &json!({"method":"engine.commands","params":{}})).unwrap();
+    assert!(live_catalog.as_array().unwrap().iter().any(|entry| entry["id"] == groups::CREATE));
+    let run = |editor: &mut OpenEditor, headless: &mut Headless, request: Value| {
+        let live = call_editor(editor, &json!({"method":"engine.execute","params":request}));
+        let other = headless.call("engine.execute", request);
+        match (live, other) {
+            (Ok(live), Ok(mut other)) => {
+                // Each session allocates its own provisional create UUID; the rest must agree.
+                other["matching_group"]["id"] = live["matching_group"]["id"].clone();
+                assert_eq!(live, other);
+                Ok(live)
+            }
+            (Err(live), Err(other)) => {
+                assert_eq!((live.code(), live.details()), (other.code(), other.details()));
+                Err(live)
+            }
+            (live, other) => panic!("{live:?} != {other:?}"),
+        }
+    };
+    let revision = editor.session.revision();
+    let params = json!({"expected_revision":revision,"name":"RGMII RX","members":nets,"reference":nets[1],
+        "tolerance":{"kind":"relative_to_reference","length_nm":1_000_000}});
+    let mut dry = params.clone();
+    dry["dry_run"] = json!(true);
+    let preview = run(&mut editor, &mut headless, json!({"command":groups::CREATE,"inspect":false,"params":dry})).unwrap();
+    assert_eq!((preview["revision"].clone(), preview["dry_run"].clone()), (json!(revision), json!(true)));
+    assert!(Arc::ptr_eq(&snapshot, &editor.session.snapshot().unwrap()));
+    let mut invalid = params.clone();
+    invalid["members"] = json!([nets[0], nets[0]]);
+    let refused = run(&mut editor, &mut headless, json!({"command":groups::CREATE,"inspect":false,"params":invalid})).unwrap_err();
+    assert_eq!((refused.code(), refused.details()["reason"].clone()), ("invalid_params", json!("duplicate_member")));
+    editor.blocked = true;
+    assert!(call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":groups::CREATE,"params":params}})).is_err());
+    editor.blocked = false;
+    assert!(Arc::ptr_eq(&snapshot, &editor.session.snapshot().unwrap()));
+    let live =
+        call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":groups::CREATE,"inspect":false,"params":params}})).unwrap();
+    assert_eq!(live["revision"], json!(revision + 1));
+    let id = live["matching_group"]["id"].clone();
+    let stale = call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":groups::CREATE,"params":params}})).unwrap_err();
+    assert_eq!(stale.code(), "stale_revision");
+    let listed =
+        call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":groups::INSPECT,"inspect":false,"params":{}}})).unwrap();
+    assert_eq!(listed["matching_groups"][0]["id"], id);
+    assert_eq!(listed["matching_groups"][0]["members"].as_array().unwrap().len(), 2);
+    let mut reader = Headless::with_scope(pcbcraft_engine::SessionScope::ReadOnly, editor.session.snapshot());
+    let read = reader.call("engine.execute", json!({"command":groups::INSPECT,"inspect":false,"params":{"group":id}})).unwrap();
+    assert_eq!(read["matching_group"]["id"], id);
+    let refused =
+        reader.call("engine.execute", json!({"command":groups::REMOVE,"params":{"expected_revision":revision + 1,"group":id}})).unwrap_err();
+    assert_eq!(refused.code(), "out_of_scope");
+    call_editor(&mut editor, &json!({"method":"engine.execute","params":{"command":"edit.undo","params":{}}})).unwrap();
+    assert!(editor.session.inspect()["project"]["boards"][0].get("matching_groups").is_none());
+}
+
 /// Model the real live adapter's ownership/refusal boundary without opening an OS window.
 struct OpenEditor {
     session: Session,
@@ -1005,4 +1087,83 @@ fn route_length_shares_live_and_headless_reports() {
     assert_eq!(path["status"], "measured", "reasons: {}", path["reasons"]);
     assert_eq!(path["length_nm"], json!(2 * (above - start.y_nm) + (end.x_nm - start.x_nm)));
     assert_eq!(report["route_length"]["totals"]["tracks"], 3);
+}
+
+/// The matching-group report is one engine command on both hosts: live and headless MCP list
+/// it and return the same report with inspection suppressed, the routed member is measured
+/// between its pads, the padless member is listed with a reason, and the read changes no
+/// revision.
+#[test]
+fn matching_group_report_shares_live_and_headless_reports() {
+    use pcbcraft_engine::board::matching_groups::{CREATE, report::REPORT};
+    let RoutedPair { project, target, start, end, above, .. } = routed_pair();
+    let mut setup = Session::default();
+    setup.open_snapshot(project);
+    apply(&mut setup, pcbcraft_engine::net_labels::ADD, json!({"name":"SPARE","style":"local","x_nm":0,"y_nm":50_800_000}));
+    let spare = setup.inspect()["project"]["net_registry"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["primary"]["kind"] == "label")
+        .expect("the label adds its own net")["id"]
+        .clone();
+    apply(
+        &mut setup,
+        CREATE,
+        json!({"name":"lane","members":[{"kind":"net","net":target["net"]},{"kind":"net","net":spare}],
+            "tolerance":{"kind":"absolute","length_nm":1_000_000}}),
+    );
+    let snapshot = setup.snapshot().unwrap();
+    let query = json!({"command":REPORT,"inspect":false,"params":{}});
+    let mut headless = Headless::with_scope(pcbcraft_engine::SessionScope::ReadOnly, Some(snapshot.clone()));
+    let mut session = Session::default();
+    session.open_snapshot(snapshot);
+    let mut live = OpenEditor { session, blocked: false };
+    let revision = live.session.revision();
+    for catalog in
+        [headless.call("engine.commands", json!({})).unwrap(), call_editor(&mut live, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        assert!(catalog.as_array().unwrap().iter().any(|entry| entry["id"] == REPORT), "the report is discoverable");
+    }
+    let report = call_editor(&mut live, &json!({"method":"engine.execute","params":query})).unwrap();
+    assert_eq!(headless.call("engine.execute", query.clone()).unwrap(), report);
+    assert_eq!(live.session.revision(), revision);
+    assert_eq!(report["revision"], revision);
+    let group = &report["matching_group_report"]["groups"][0];
+    assert_eq!(group["status"], "incomplete", "{group:#}");
+    let members = group["members"].as_array().unwrap();
+    let routed = members.iter().find(|row| row["member"]["net"] == target["net"]).unwrap();
+    assert_eq!(routed["status"], "measured", "{routed:#}");
+    assert_eq!(routed["length_nm"], json!(2 * (above - start.y_nm) + (end.x_nm - start.x_nm)));
+    let padless = members.iter().find(|row| row["member"]["net"] == spare).unwrap();
+    assert_ne!(padless["status"], "measured");
+    assert!(!padless["reasons"].as_array().unwrap().is_empty());
+}
+
+/// The signal-path measurement is one engine command on both hosts: live and
+/// headless MCP list it with its required pads and return the same report with
+/// inspection suppressed. Two pads of one net are a path with no series parts.
+#[test]
+fn signal_path_shares_live_and_headless_reports() {
+    use pcbcraft_engine::board::route_length::MEASURE_SIGNAL_PATH;
+    let RoutedPair { project, source, load, start, end, above, .. } = routed_pair();
+    let query = json!({"command":MEASURE_SIGNAL_PATH,"inspect":false,"params":{"from":source,"to":load}});
+    let mut headless = Headless::with_scope(pcbcraft_engine::SessionScope::ReadOnly, Some(project.clone()));
+    let mut session = Session::default();
+    session.open_snapshot(project);
+    let mut live = OpenEditor { session, blocked: false };
+    let revision = live.session.revision();
+    for catalog in
+        [headless.call("engine.commands", json!({})).unwrap(), call_editor(&mut live, &json!({"method":"engine.commands","params":{}})).unwrap()]
+    {
+        let command = catalog.as_array().unwrap().iter().find(|entry| entry["id"] == MEASURE_SIGNAL_PATH).expect("the signal path is discoverable");
+        assert_eq!(command["params"]["required"], json!(["from", "to"]));
+    }
+    let report = call_editor(&mut live, &json!({"method":"engine.execute","params":query})).unwrap();
+    assert_eq!(headless.call("engine.execute", query.clone()).unwrap(), report);
+    assert_eq!(live.session.revision(), revision);
+    let path = &report["signal_path"];
+    assert_eq!(path["status"], "measured", "reasons: {}", path["reasons"]);
+    assert_eq!(path["series_parts"], json!([]));
+    assert_eq!(path["length_nm"], json!(2 * (above - start.y_nm) + (end.x_nm - start.x_nm)));
 }

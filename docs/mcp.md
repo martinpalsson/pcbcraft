@@ -460,6 +460,23 @@ the clearance; a segment or range too short and a length outside the amplitude
 limits are refused with a reason too. The reply reports the bumps, the
 length added and the error; see [Length tuning](pcb/length-tuning.md).
 
+`pcb.measure_signal_path` measures a path from a `from` pad to a `to` pad on
+another net through two-pad series parts, such as a termination resistor. It
+reports each net's segment as `pcb.measure_routes` reports a path, each series
+part's pad-centre to pad-centre span, and the total. The parts come from
+`through` (footprint IDs) or from the only chain with the fewest two-pad parts;
+a tie is `ambiguous` and a branching `through` list `unsupported`. See
+[Signal paths](pcb/route-length.md#signal-paths-through-series-parts).
+
+`pcb.matching_group_report` evaluates a board's
+[length-matching groups](formats/matching-groups.md#evaluating-groups), or one
+`group`, against routed lengths: each member net's routed length between its
+two pads, or a path member's length through its series parts, the target (the longest member, or the reference), each member's
+deviation and whether it is within tolerance, and the group's `pass`, `fail` or
+`incomplete` status. Members that cannot be measured keep a status and reasons.
+The read-only report is identical headless and live and kept with
+`inspect: false`.
+
 ## MCP reference
 
 - <a name="command-api-version"></a>[Command API version](automation/command-api.md#command-api-version),

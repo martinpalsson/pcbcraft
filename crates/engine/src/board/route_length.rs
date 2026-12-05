@@ -9,11 +9,14 @@
 //! through a pour, parallel routes, unplaceable contacts — are explicit statuses
 //! with reasons, never guesses.
 
-use super::power::{
-    pad_name, resolve_net_membership,
-    voltage_drop::graph::{self, EdgeKind, Topology},
+use super::{
+    power::{
+        pad_name, resolve_net_membership,
+        voltage_drop::graph::{self, EdgeKind, Topology},
+    },
+    view::BoardView,
 };
-use crate::{CommandError, Session, nets::ClassTarget};
+use crate::{CommandError, Project, Session, nets::ClassTarget};
 use serde_json::{Value, json};
 use std::{
     cmp::{Ordering, Reverse},
@@ -446,6 +449,141 @@ pub(crate) fn net_includes(
     Ok(topology.edges.iter().any(|edge| edge.object == object))
 }
 
+/// The board's layers for report rows: copper in stackup order from the top,
+/// then layers outside the stackup in board order.
+fn stackup_layers(view: BoardView<'_>, topology: &Topology) -> Vec<(Uuid, String)> {
+    let mut layers: Vec<(Uuid, String)> = view.layers().into_iter().map(|layer| (layer.id, layer.name)).collect();
+    layers.sort_by_key(|(id, _)| topology.stackup.copper_position(*id).unwrap_or(usize::MAX));
+    layers
+}
+
+/// The routed length of one matching-group member: a persistent net between its only two pads,
+/// or a signal path through series parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MemberLength {
+    /// The net's board name, when it has one; `None` for a signal path.
+    pub name: Option<String>,
+    /// `measured`, or why not: `not_connected`, `ambiguous`, `unsupported` or `unavailable`.
+    pub status: &'static str,
+    /// Why the length is missing, or facts that did not stop the measurement.
+    pub reasons: Vec<String>,
+    /// The two end pads as `{footprint, pad}` addresses; empty unless the net has exactly two.
+    pub pads: Vec<Value>,
+    /// Routed track and arc length between the pads; `None` unless measured.
+    pub length_nm: Option<i64>,
+    /// `length_nm` plus the crossed via barrels; `None` when a barrel distance is unknown.
+    pub with_vias_nm: Option<i64>,
+    /// Stubs leaving the measured path at interior junctions, over every segment.
+    pub stubs: usize,
+    /// Footprint IDs of the series parts a signal path crosses, in walking order; empty for a net.
+    pub series_parts: Vec<String>,
+}
+
+impl MemberLength {
+    /// A net that could not be measured, with its status and reasons.
+    fn missing(name: Option<String>, status: &'static str, reasons: Vec<String>, pads: Vec<Value>) -> Self {
+        Self { name, status, reasons, pads, length_nm: None, with_vias_nm: None, stubs: 0, series_parts: Vec::new() }
+    }
+}
+
+/// Measure one persistent net of the board between its two pads, exactly as
+/// `pcb.measure_routes` measures `path`.
+///
+/// Never fails: every refusal is a status with a reason. A net that is unknown, retired,
+/// ambiguous, pending a board update or without board counterpart is `unavailable`. A net
+/// with other than two pads is `unsupported`, because a whole-net total of a branched net is
+/// not a length to match. The path statuses `not_connected`, `ambiguous` and `unsupported`
+/// pass through with their reasons.
+pub(crate) fn measure_two_pad_net(project: &Project, view: BoardView<'_>, net: Uuid) -> MemberLength {
+    let target = ClassTarget::Persistent { project: project.id, scope: project.net_scope(), net };
+    let (membership, persistent) = match resolve_net_membership(project, view, &target) {
+        Ok(resolved) => resolved,
+        Err(error) => return MemberLength::missing(None, "unavailable", vec![error.to_string()], Vec::new()),
+    };
+    let name = view.net_membership_name(membership);
+    let mut topology = match graph::topology(view, membership, persistent, false) {
+        Ok(topology) => topology,
+        Err(error) => return MemberLength::missing(name, "unsupported", vec![error.to_string()], Vec::new()),
+    };
+    let pads = topology.pad_names();
+    let [from, to] = pads.as_slice() else {
+        let reason = format!("the net has {} pads; a net member is measured between exactly two pads", pads.len());
+        return MemberLength::missing(name, "unsupported", vec![reason], Vec::new());
+    };
+    let (from, to) = (from.clone(), to.clone());
+    let ends = vec![pad_value(&from), pad_value(&to)];
+    let layers = stackup_layers(view, &topology);
+    let path = match path_report(&mut topology, &from, &to, &layers) {
+        Ok(path) => path,
+        Err(error) => return MemberLength::missing(name, "unsupported", vec![error.to_string()], ends),
+    };
+    let reasons = strings(&path["reasons"]);
+    let status = match path["status"].as_str() {
+        Some("measured") => "measured",
+        Some("not_connected") => "not_connected",
+        Some("ambiguous") => "ambiguous",
+        _ => "unsupported",
+    };
+    if status != "measured" {
+        return MemberLength::missing(name, status, reasons, ends);
+    }
+    MemberLength {
+        name,
+        status,
+        reasons,
+        pads: ends,
+        length_nm: path["length_nm"].as_i64(),
+        with_vias_nm: path["with_vias_nm"].as_i64(),
+        stubs: path["stub_total"].as_u64().unwrap_or(0) as usize,
+        series_parts: Vec::new(),
+    }
+}
+
+/// The `signal_path` report body for two `footprint:pad` geometry names without `through`, for
+/// callers outside this module; see [`signal_path::signal_path`].
+pub(crate) fn signal_path_report(project: &Project, view: BoardView<'_>, board: Value, from: &str, to: &str) -> Result<Value, CommandError> {
+    signal_path::signal_path(project, view, board, from, to, None)
+}
+
+/// The string list in one report field.
+fn strings(value: &Value) -> Vec<String> {
+    value.as_array().into_iter().flatten().filter_map(|item| item.as_str().map(str::to_owned)).collect()
+}
+
+/// Measure one signal path between two `footprint:pad` geometry names, exactly as
+/// `pcb.measure_signal_path` measures it without `through`: each net crossed between its pads,
+/// plus the pad-centre span of each two-pad series part on the only shortest chain.
+///
+/// Never fails: an unplaced pad, a pad on no net or equal pads is `unavailable` with the
+/// refusal as its reason, and the report's `not_connected`, `ambiguous` and `unsupported`
+/// statuses pass through with their reasons.
+pub(crate) fn measure_path_member(project: &Project, view: BoardView<'_>, board: Value, from: &str, to: &str) -> MemberLength {
+    let ends = vec![pad_value(from), pad_value(to)];
+    let report = match signal_path::signal_path(project, view, board, from, to, None) {
+        Ok(report) => report,
+        Err(error) => return MemberLength::missing(None, "unavailable", vec![error.to_string()], ends),
+    };
+    let status = match report["status"].as_str() {
+        Some("measured") => "measured",
+        Some("not_connected") => "not_connected",
+        Some("ambiguous") => "ambiguous",
+        _ => "unsupported",
+    };
+    let series_parts: Vec<String> =
+        report["series_parts"].as_array().into_iter().flatten().filter_map(|part| part["footprint"].as_str().map(str::to_owned)).collect();
+    let stubs = report["segments"].as_array().into_iter().flatten().filter_map(|segment| segment["stub_total"].as_u64()).sum::<u64>() as usize;
+    MemberLength {
+        name: None,
+        status,
+        reasons: strings(&report["reasons"]),
+        pads: ends,
+        length_nm: report["length_nm"].as_i64(),
+        with_vias_nm: report["with_vias_nm"].as_i64(),
+        stubs,
+        series_parts,
+    }
+}
+
 /// A geometry pad name `footprint:pad` as a `{footprint, pad}` address.
 fn pad_value(name: &str) -> Value {
     let (footprint, pad) = name.split_once(':').unwrap_or((name, ""));
@@ -474,9 +612,7 @@ impl Session {
         let (membership, persistent) = resolve_net_membership(project, view, &target)?;
         let name = view.net_membership_name(membership);
         let mut topology = graph::topology(view, membership, persistent, false)?;
-        // Layer rows follow the stackup from the top; layers outside it keep board order after.
-        let mut layers: Vec<(Uuid, String)> = view.layers().into_iter().map(|layer| (layer.id, layer.name)).collect();
-        layers.sort_by_key(|(id, _)| topology.stackup.copper_position(*id).unwrap_or(usize::MAX));
+        let layers = stackup_layers(view, &topology);
         let net = net_report(&topology, &layers);
         let path = match &ends {
             Some((from, to)) => {
@@ -500,6 +636,10 @@ impl Session {
         }))
     }
 }
+
+pub(crate) mod signal_path;
+
+pub use signal_path::MEASURE_SIGNAL_PATH;
 
 #[cfg(test)]
 mod tests;

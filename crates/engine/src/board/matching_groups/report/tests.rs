@@ -1,0 +1,390 @@
+//! Matching-group evaluation through the shared command path. Every net, footprint, track and
+//! group enters through the ordinary commands.
+
+use super::{REPORT, evaluate};
+use crate::{
+    ADD_TRACKS, CONNECT_PINS, INITIALIZE_BOARD_SETUP, PLACE_RESISTOR, Session,
+    board::{
+        assignment::{ASSIGN_FOOTPRINT, PLACE_ASSIGNED_FOOTPRINT},
+        matching_groups::{CREATE, MatchingGroup, Member, Tolerance},
+        power::resolve_net_membership,
+        route_length::MemberLength,
+        track::tests::{copper_layers, view},
+        update::INITIALIZE_BASELINE,
+    },
+    error_codes::ErrorCode,
+    net_labels,
+    nets::{ClassTarget, State},
+    schematic::Point,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// One two-pad net of the fixture: its persistent UUID and its two pad centers, left first.
+struct PadNet {
+    net: Uuid,
+    ends: [Point; 2],
+}
+
+/// Four placed resistors on a two-layer board with two two-pad nets, the first joining the
+/// left pair of footprints and the second the right pair. Returns the session and the nets in
+/// that order.
+fn two_nets() -> (Session, Vec<PadNet>) {
+    let mut session = Session::default();
+    session.apply("project.new", &json!({"create_board":true})).unwrap();
+    for index in 0..4 {
+        session.apply(PLACE_RESISTOR, &json!({"x_nm":index * 10_000_000,"y_nm":0,"expected_revision":session.revision()})).unwrap();
+    }
+    let symbols: Vec<_> = session.project().unwrap().symbols.iter().map(|symbol| (symbol.id(), symbol.component)).collect();
+    let definition = crate::board::definition::basic_components("resistor-0402").unwrap();
+    for (index, (_, component)) in symbols.iter().enumerate() {
+        session
+            .apply(
+                ASSIGN_FOOTPRINT,
+                &json!({"component":format!("component-{component}"),"library":definition.library,"definition":definition.id,
+                "definition_revision":definition.revision,"mapping":{"1":"1","2":"2"},"expected_revision":session.revision()}),
+            )
+            .unwrap();
+        session
+            .apply(
+                PLACE_ASSIGNED_FOOTPRINT,
+                &json!({"component":format!("component-{component}"),"x_nm":index as i64 * 8_000_000,"y_nm":2_000_000,
+                "expected_revision":session.revision()}),
+            )
+            .unwrap();
+    }
+    for pair in [[0, 1], [2, 3]] {
+        session
+            .apply(
+                CONNECT_PINS,
+                &json!({"from":{"symbol":symbols[pair[0]].0,"terminal":"2"},"to":{"symbol":symbols[pair[1]].0,"terminal":"1"},
+                "expected_revision":session.revision()}),
+            )
+            .unwrap();
+    }
+    session
+        .apply(INITIALIZE_BOARD_SETUP, &json!({"copper_layers":2,"resolve_existing_footprints":true,"expected_revision":session.revision()}))
+        .unwrap();
+    session.apply(INITIALIZE_BASELINE, &json!({"expected_revision":session.revision()})).unwrap();
+
+    let mut by_membership: BTreeMap<usize, Vec<Point>> = BTreeMap::new();
+    for footprint in view(&session).footprints() {
+        for pad in footprint.pads {
+            if let Some(membership) = pad.net_membership {
+                by_membership.entry(membership).or_default().push(pad.center);
+            }
+        }
+    }
+    let project = session.project().unwrap();
+    let board_view = view(&session);
+    let mut nets: Vec<PadNet> = by_membership
+        .into_iter()
+        .filter(|(_, pads)| pads.len() == 2)
+        .map(|(membership, mut pads)| {
+            pads.sort_by_key(|pad| pad.x_nm);
+            let net = project
+                .net_registry
+                .records
+                .iter()
+                .filter(|record| matches!(record.state, State::Active {}))
+                .find(|record| {
+                    let target = ClassTarget::Persistent { project: project.id, scope: project.net_scope(), net: record.id };
+                    matches!(resolve_net_membership(project, board_view, &target), Ok((resolved, _)) if resolved == membership)
+                })
+                .expect("the pads belong to an active net")
+                .id;
+            PadNet { net, ends: [pads[0], pads[1]] }
+        })
+        .collect();
+    nets.sort_by_key(|net| net.ends[0].x_nm);
+    assert_eq!(nets.len(), 2, "the fixture has two two-pad nets");
+    (session, nets)
+}
+
+/// Route a net on front copper: up from the left pad by `rise`, across, and down to the right
+/// pad. Returns the routed length, which is what the path measurement reports.
+fn route(session: &mut Session, net: &PadNet, rise: i64) -> i64 {
+    let layer = copper_layers(session)[0];
+    let [a, b] = net.ends;
+    let top = a.y_nm.min(b.y_nm) - rise;
+    let points = [a, Point { x_nm: a.x_nm, y_nm: top }, Point { x_nm: b.x_nm, y_nm: top }, b];
+    session.apply(ADD_TRACKS, &json!({"layer":layer,"points":points,"width_nm":200_000,"expected_revision":session.revision()})).unwrap();
+    (a.y_nm - top) + (b.x_nm - a.x_nm) + (b.y_nm - top)
+}
+
+/// Create a group through the shared command and return its UUID.
+fn create(session: &mut Session, nets: &[Uuid], reference: Option<Uuid>, tolerance: Value) -> Uuid {
+    let reply = session
+        .execute(
+            CREATE,
+            &json!({"expected_revision":session.revision(),"name":"RGMII RX",
+            "members":nets.iter().map(|net| json!({"kind":"net","net":net})).collect::<Vec<_>>(),
+            "reference":reference.map(|net| json!({"kind":"net","net":net})),"tolerance":tolerance}),
+        )
+        .unwrap();
+    serde_json::from_value(reply["matching_group"]["id"].clone()).unwrap()
+}
+
+/// The report's member row for one net.
+fn row(group: &Value, net: Uuid) -> &Value {
+    group["members"].as_array().unwrap().iter().find(|row| row["member"]["net"] == json!(net)).expect("every member is reported")
+}
+
+/// Two routed nets within an absolute tolerance pass. The target is the longer net, each
+/// deviation is the member minus it, and the report changes nothing.
+#[test]
+fn routed_group_within_tolerance_passes() {
+    let (mut session, nets) = two_nets();
+    let short = route(&mut session, &nets[0], 3_000_000);
+    let long = route(&mut session, &nets[1], 3_200_000);
+    assert!(long > short && long - short < 1_000_000, "fixture lengths {short} and {long}");
+    let group = create(&mut session, &[nets[0].net, nets[1].net], None, json!({"kind":"absolute","length_nm":1_000_000}));
+
+    let revision = session.revision();
+    let before = session.snapshot().unwrap();
+    let reply = session.execute(REPORT, &json!({})).unwrap();
+    assert_eq!(session.revision(), revision);
+    assert!(std::sync::Arc::ptr_eq(&before, &session.snapshot().unwrap()), "the report must not touch the document");
+    assert_eq!(reply["revision"], revision);
+    let report = &reply["matching_group_report"];
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["board"], json!(view(&session).target.board));
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    let evaluated = &groups[0];
+    assert_eq!(evaluated["group"], json!(group));
+    assert_eq!(evaluated["status"], "pass", "{evaluated:#}");
+    assert_eq!(evaluated["target"], json!({"basis":"longest_member","length_nm":long}));
+    assert_eq!(evaluated["spread_nm"], long - short);
+    assert_eq!(evaluated["unmeasured"], 0);
+    let (first, second) = (row(evaluated, nets[0].net), row(evaluated, nets[1].net));
+    assert_eq!(first["status"], "measured", "{first:#}");
+    assert_eq!(first["length_nm"], short);
+    assert_eq!(first["with_vias_nm"], short, "no vias, so barrels add nothing");
+    assert_eq!(first["deviation_nm"], short - long);
+    assert_eq!(first["within_tolerance"], true);
+    assert_eq!(first["pads"].as_array().unwrap().len(), 2);
+    assert_eq!(second["deviation_nm"], 0);
+    assert_eq!(second["within_tolerance"], true);
+    assert!(first["net_name"].is_string());
+}
+
+/// A member further from the reference than the tolerance fails the group with its signed
+/// deviation; the reference itself is within at zero.
+#[test]
+fn member_outside_reference_tolerance_fails() {
+    let (mut session, nets) = two_nets();
+    let reference = route(&mut session, &nets[0], 3_000_000);
+    let long = route(&mut session, &nets[1], 4_500_000);
+    let group = create(&mut session, &[nets[0].net, nets[1].net], Some(nets[0].net), json!({"kind":"relative_to_reference","length_nm":1_000_000}));
+
+    let reply = session.execute(REPORT, &json!({"group":group})).unwrap();
+    let evaluated = &reply["matching_group_report"]["groups"][0];
+    assert_eq!(evaluated["status"], "fail", "{evaluated:#}");
+    assert_eq!(evaluated["target"], json!({"basis":"reference","length_nm":reference}));
+    let (first, second) = (row(evaluated, nets[0].net), row(evaluated, nets[1].net));
+    assert_eq!(first["reference"], true);
+    assert_eq!(first["deviation_nm"], 0);
+    assert_eq!(first["within_tolerance"], true);
+    assert_eq!(second["reference"], false);
+    assert_eq!(second["deviation_nm"], long - reference);
+    assert!(long - reference > 1_000_000);
+    assert_eq!(second["within_tolerance"], false);
+}
+
+/// An unrouted member and a member without two pads are listed with their reasons and no
+/// length, and leave the group incomplete rather than passed or failed.
+#[test]
+fn unmeasurable_members_are_listed_with_reasons() {
+    let (mut session, nets) = two_nets();
+    route(&mut session, &nets[0], 3_000_000);
+    session
+        .apply(net_labels::ADD, &json!({"name":"SPARE","style":"local","x_nm":0,"y_nm":20_000_000,"expected_revision":session.revision()}))
+        .unwrap();
+    let project = session.project().unwrap();
+    let label = project.net_labels().iter().find(|label| label.name == "SPARE").unwrap().id;
+    let spare = project.net_registry.records.iter().find(|record| record.primary.object == label).unwrap().id;
+    create(&mut session, &[nets[0].net, nets[1].net, spare], None, json!({"kind":"absolute","length_nm":1_000_000}));
+
+    let reply = session.execute(REPORT, &json!({})).unwrap();
+    let evaluated = &reply["matching_group_report"]["groups"][0];
+    assert_eq!(evaluated["status"], "incomplete", "{evaluated:#}");
+    assert_eq!(evaluated["unmeasured"], 2);
+    let unrouted = row(evaluated, nets[1].net);
+    assert_eq!(unrouted["status"], "not_connected", "{unrouted:#}");
+    assert_eq!(unrouted["length_nm"], Value::Null);
+    assert_eq!(unrouted["deviation_nm"], Value::Null);
+    assert_eq!(unrouted["within_tolerance"], Value::Null);
+    assert!(!unrouted["reasons"].as_array().unwrap().is_empty());
+    let padless = row(evaluated, spare);
+    assert_ne!(padless["status"], "measured", "{padless:#}");
+    assert!(!padless["reasons"].as_array().unwrap().is_empty());
+    let routed = row(evaluated, nets[0].net);
+    assert_eq!(routed["status"], "measured");
+    assert_eq!(routed["within_tolerance"], Value::Null, "an absolute verdict needs every member");
+}
+
+/// A board without groups reports an empty list, and an unknown group is not found.
+#[test]
+fn board_without_groups_reports_nothing() {
+    let (mut session, _) = two_nets();
+    let reply = session.execute(REPORT, &json!({})).unwrap();
+    assert_eq!(reply["matching_group_report"]["groups"], json!([]));
+    let error = session.execute(REPORT, &json!({"group":Uuid::from_u128(7)})).unwrap_err();
+    assert_eq!(error.code(), ErrorCode::NotFound);
+}
+
+/// Measured members already further apart than an absolute tolerance fail the group even
+/// while another member is unmeasured; within that bound the group stays incomplete.
+#[test]
+fn absolute_mismatch_is_proven_without_every_member() {
+    let nets = [Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)];
+    let length = |length_nm: Option<i64>| MemberLength {
+        name: None,
+        status: if length_nm.is_some() { "measured" } else { "not_connected" },
+        reasons: Vec::new(),
+        pads: Vec::new(),
+        length_nm,
+        with_vias_nm: length_nm,
+        stubs: 0,
+        series_parts: Vec::new(),
+    };
+    let group = MatchingGroup {
+        id: Uuid::from_u128(9),
+        name: "lane".into(),
+        members: nets.iter().map(|net| Member::Net { net: *net }).collect(),
+        reference: None,
+        tolerance: Tolerance::Absolute { length_nm: 100 },
+    };
+    let lengths = |second: i64| {
+        BTreeMap::from([
+            (Member::Net { net: nets[0] }, length(Some(1_000))),
+            (Member::Net { net: nets[1] }, length(Some(second))),
+            (Member::Net { net: nets[2] }, length(None)),
+        ])
+    };
+    let failed = evaluate(&group, &lengths(1_200));
+    assert_eq!(failed["status"], "fail");
+    assert_eq!(failed["members"][0]["within_tolerance"], false);
+    assert_eq!(failed["members"][0]["deviation_nm"], -200);
+    let open = evaluate(&group, &lengths(1_050));
+    assert_eq!(open["status"], "incomplete");
+    assert_eq!(open["members"][0]["within_tolerance"], Value::Null);
+}
+
+/// Two signal paths, each from a driver pad through one series resistor to a receiver pad.
+/// Returns the session, each path's end pads, and each path's expected length.
+fn two_paths(extra: i64) -> (Session, [(Value, Value); 2], [i64; 2]) {
+    use crate::board::route_length::signal_path::tests::{chain_fixture, netted_pad, pad_on, resistor, route_u};
+    let parts = vec![resistor(); 6];
+    let (mut session, footprints) = chain_fixture(&parts, &[((0, "2"), (1, "1")), ((1, "2"), (2, "1")), ((3, "2"), (4, "1")), ((4, "2"), (5, "1"))]);
+    let mut ends = Vec::new();
+    let mut lengths = Vec::new();
+    for (start, rise) in [(0, 3_000_000), (3, 3_000_000 + extra)] {
+        let (from, first, from_at) = netted_pad(&session, &footprints[start]);
+        let (to, second, to_at) = netted_pad(&session, &footprints[start + 2]);
+        let (_, entry) = pad_on(&session, &footprints[start + 1], first);
+        let (_, exit) = pad_on(&session, &footprints[start + 1], second);
+        let routed = route_u(&mut session, from_at, entry, -rise) + route_u(&mut session, exit, to_at, 3_000_000);
+        let span = ((exit.x_nm - entry.x_nm) as f64).hypot((exit.y_nm - entry.y_nm) as f64).round() as i64;
+        ends.push((from, to));
+        lengths.push(routed + span);
+    }
+    let ends: [(Value, Value); 2] = ends.try_into().unwrap();
+    (session, ends, [lengths[0], lengths[1]])
+}
+
+/// A path member object.
+fn path(ends: &(Value, Value)) -> Value {
+    json!({"kind":"path","from":ends.0,"to":ends.1})
+}
+
+/// Path members are authored through the shared command, saved and reopened unchanged, and
+/// measured through their series resistor: routed segments plus the resistor's pad span. A
+/// tighter tolerance set by update turns the same lengths into a failure.
+#[test]
+fn path_members_are_measured_through_series_parts() {
+    use crate::{
+        board::matching_groups::UPDATE,
+        persistence::{decode_documents, encode_documents},
+    };
+    let (mut session, ends, lengths) = two_paths(200_000);
+    let params = json!({"expected_revision":session.revision(),"name":"RGMII TX","members":[path(&ends[0]),path(&ends[1])],
+        "reference":path(&ends[0]),"tolerance":{"kind":"relative_to_reference","length_nm":1_000_000}});
+    let created = session.execute(CREATE, &params).unwrap();
+    let group = created["matching_group"]["id"].clone();
+    assert_eq!(created["matching_group"]["reference"], path(&ends[0]));
+
+    let saved = encode_documents(session.snapshot().unwrap()).unwrap();
+    let mut reopened = Session::default();
+    reopened.open_snapshot(decode_documents(&saved).unwrap());
+    assert_eq!(reopened.project().unwrap().board.matching_groups, session.project().unwrap().board.matching_groups);
+    assert_eq!(encode_documents(reopened.snapshot().unwrap()).unwrap(), saved, "a reopened group saves byte for byte");
+
+    let reply = session.execute(REPORT, &json!({"group":group})).unwrap();
+    let evaluated = &reply["matching_group_report"]["groups"][0];
+    assert_eq!(evaluated["status"], "pass", "{evaluated:#}");
+    let rows = evaluated["members"].as_array().unwrap();
+    let row = |ends: &(Value, Value)| rows.iter().find(|row| row["member"] == path(ends)).expect("every member is reported");
+    let (first, second) = (row(&ends[0]), row(&ends[1]));
+    assert_eq!(first["status"], "measured", "{first:#}");
+    assert_eq!(first["length_nm"], lengths[0]);
+    assert_eq!(first["series_parts"].as_array().unwrap().len(), 1);
+    assert_eq!(first["net_name"], Value::Null);
+    assert_eq!(second["length_nm"], lengths[1]);
+    assert_eq!(second["deviation_nm"], lengths[1] - lengths[0]);
+    assert_eq!(lengths[1] - lengths[0], 400_000, "the second path rises 0.2 mm higher on its first segment");
+
+    let mut tighter = params.clone();
+    tighter["expected_revision"] = json!(session.revision());
+    tighter["group"] = group.clone();
+    tighter["tolerance"] = json!({"kind":"relative_to_reference","length_nm":100_000});
+    session.execute(UPDATE, &tighter).unwrap();
+    let reply = session.execute(REPORT, &json!({"group":group})).unwrap();
+    let evaluated = &reply["matching_group_report"]["groups"][0];
+    assert_eq!(evaluated["status"], "fail", "{evaluated:#}");
+}
+
+/// A path member is checked when an edit adds it: the pads must differ, be placed and be on
+/// nets, and one chain of two-pad series parts must join them. Malformed pad addresses are
+/// shape errors. Every refusal leaves the revision unchanged.
+#[test]
+fn path_members_are_validated_when_added() {
+    let (mut session, ends, _) = two_paths(0);
+    let revision = session.revision();
+    let attempt = |session: &mut Session, members: Value| {
+        session
+            .execute(
+                CREATE,
+                &json!({"expected_revision":session.revision(),"name":"bad","members":members,
+                "tolerance":{"kind":"absolute","length_nm":1_000_000}}),
+            )
+            .unwrap_err()
+    };
+    let reason = |error: &crate::CommandError| error.details()["reason"].clone();
+    let good = path(&ends[1]);
+    let footprint = ends[0].0["footprint"].as_str().unwrap().to_owned();
+    let other_pad = if ends[0].0["pad"] == "1" { "2" } else { "1" };
+    let cases = [
+        (json!({"kind":"path","from":ends[0].0,"to":ends[0].0}), "same_pad"),
+        (json!({"kind":"path","from":{"footprint":"footprint-999","pad":"1"},"to":ends[0].1}), "unknown_pad"),
+        (json!({"kind":"path","from":{"footprint":footprint,"pad":other_pad},"to":ends[0].1}), "pad_without_net"),
+        (json!({"kind":"path","from":ends[0].0,"to":ends[1].1}), "no_series_chain"),
+    ];
+    for (member, expected) in cases {
+        let error = attempt(&mut session, json!([member, good]));
+        assert_eq!(error.code(), ErrorCode::InvalidParams, "{expected}: {error}");
+        assert_eq!(reason(&error), json!(expected), "{error}");
+    }
+    for malformed in [
+        json!({"kind":"path","from":["footprint-1","1"],"to":ends[0].1}),
+        json!({"kind":"path","from":{"footprint":"R1","pad":"1"},"to":ends[0].1}),
+        json!({"kind":"path","from":ends[0].0,"to":ends[0].1,"through":[]}),
+    ] {
+        let error = attempt(&mut session, json!([malformed, good]));
+        assert_eq!(error.code(), ErrorCode::InvalidParams, "{error}");
+        assert_eq!(reason(&error), Value::Null, "a shape error names no rule: {error}");
+    }
+    assert_eq!(session.revision(), revision);
+}
