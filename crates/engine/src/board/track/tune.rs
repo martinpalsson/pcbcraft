@@ -74,6 +74,18 @@ fn approach(gap_nm: f64, what: &str) -> String {
     if gap_nm <= 0. { format!("overlap {what}") } else { format!("come {gap_nm:.0} nm from {what}") }
 }
 
+/// Refuse a member kind the tuner cannot reach a group target for. Net and path members are a
+/// single routed line, so one segment's meander changes the member length the report compares.
+/// The match is exhaustive on purpose: a member kind added later, such as a differential pair,
+/// fails to compile here until it gets its own refusal or support.
+fn check_tunable(member: &matching_groups::Member) -> Result<(), CommandError> {
+    match member {
+        matching_groups::Member::Net { .. } | matching_groups::Member::Path { .. } => Ok(()),
+        // A pair member would be refused here, before its length or target is read:
+        // "pair members cannot be tuned; tune each side's net".
+    }
+}
+
 impl Session {
     /// Measure the length a `target_length_nm` request refers to: the routed length between
     /// `from` and `to` when both are given, otherwise the whole net's. The track must be part of
@@ -126,12 +138,15 @@ impl Session {
     /// will compare. The group is found by UUID only and `member` must be one of its stored
     /// members.
     ///
-    /// Refused when the group is unknown (`NotFound`), the member is not in it, the group has
-    /// no target (no measured reference, or an absolute group with an unmeasured member, whose
-    /// longest member is not known), the member is not `measured`, the track is not on the
-    /// member's measured path (or the path is too long to confirm it), the member is already
-    /// within the group's tolerance, or it is longer than the target.
-    fn group_baseline(&self, params: &Value, track: Uuid) -> Result<Measured, CommandError> {
+    /// Checks run in this order, so the first refusal names the most basic problem: the group
+    /// is unknown (`NotFound`); the member is not in it; the member's kind cannot be tuned
+    /// ([`check_tunable`]); the member is not `measured`, or the track is not on its measured
+    /// path (or the path is too long to confirm it); the group has no target (no measured
+    /// reference, or an absolute group with an unmeasured member, whose longest member is not
+    /// known); the member is already within the group's tolerance, or longer than the target.
+    /// Runs before the meander parameters are checked.
+    fn group_baseline(&self, params: &Value) -> Result<Measured, CommandError> {
+        let track: Uuid = param(params, "track")?;
         let id = matching_groups::group_id(params)?;
         let member = matching_groups::member_param(params)?;
         let project = self.open_project()?;
@@ -141,7 +156,19 @@ impl Session {
         if !group.members.contains(&member) {
             return Err(CommandError::InvalidParams(format!("member {} is not in matching group {id}", json!(member))));
         }
+        check_tunable(&member)?;
         let (report, lengths) = matching_groups::report::evaluate_group(project, view, board, group);
+        let measured = &lengths[&member];
+        let Some(length_nm) = measured.length_nm.filter(|_| measured.status == "measured") else {
+            return Err(CommandError::InvalidParams(format!("the member's length is {}: {}", measured.status, measured.reasons.join("; "))));
+        };
+        if !measured.objects.contains(&track) {
+            return Err(CommandError::InvalidParams(if measured.objects_complete {
+                format!("track {track} is not on the member's measured path")
+            } else {
+                format!("the member's measured path lists too many objects to confirm that track {track} is on it")
+            }));
+        }
         let unmeasured = report["unmeasured"].as_u64().unwrap_or_default();
         let basis = report["target"]["basis"].clone();
         let target_nm = match report["target"]["length_nm"].as_i64() {
@@ -158,17 +185,6 @@ impl Session {
                 }
             )));
         };
-        let measured = &lengths[&member];
-        let Some(length_nm) = measured.length_nm.filter(|_| measured.status == "measured") else {
-            return Err(CommandError::InvalidParams(format!("the member's length is {}: {}", measured.status, measured.reasons.join("; "))));
-        };
-        if !measured.objects.contains(&track) {
-            return Err(CommandError::InvalidParams(if measured.objects_complete {
-                format!("track {track} is not on the member's measured path")
-            } else {
-                format!("the member's measured path lists too many objects to confirm that track {track} is on it")
-            }));
-        }
         let tolerance_nm = report["tolerance"]["length_nm"].as_i64().unwrap_or_default();
         let deviation = length_nm - target_nm;
         if deviation.abs() <= tolerance_nm {
@@ -189,9 +205,12 @@ impl Session {
     /// board edge, and apply it through [`Session::replace_track_path`] as one undo step.
     ///
     /// Exactly one of `add_length_nm`, `target_length_nm` and `group` (with `member`) is
-    /// required; a target at or below the current length is refused, and a group member is
-    /// resolved by [`Session::group_baseline`]. `spacing_nm` defaults to [`default_spacing`]; `layout`
-    /// defaults to spread. A bump that would come within the pair clearance of
+    /// required, and `target`, `from` and `to` only go with `target_length_nm`; these
+    /// combinations are checked first. A group member is then resolved by
+    /// [`Session::group_baseline`] before the command's catalog checks, so a group request
+    /// reports a group, member or target problem before a missing or invalid meander parameter
+    /// such as `amplitude_max_nm`. A target at or below the current length is refused.
+    /// `spacing_nm` defaults to [`default_spacing`]; `layout` defaults to spread. A bump that would come within the pair clearance of
     /// another net's copper, within `spacing_nm` of same-net copper the segment did not already
     /// touch, or within the edge clearance of the board outline is refused and the object named.
     /// Every refusal leaves board, revision and history unchanged; `dry_run` plans and checks
@@ -199,7 +218,6 @@ impl Session {
     /// `tune_track_length` with the plan, the length added and the error, and the nested
     /// `replace_track_path` report.
     pub(crate) fn tune_track_length(&mut self, params: &Value) -> Result<Value, CommandError> {
-        let id: Uuid = param(params, "track")?;
         let present = |key: &str| params.get(key).is_some_and(|value| !value.is_null());
         let modes = ["add_length_nm", "target_length_nm", "group"].map(present);
         if modes.iter().filter(|given| **given).count() != 1 {
@@ -208,10 +226,19 @@ impl Session {
         if present("member") != present("group") {
             return Err(CommandError::InvalidParams("group and member must be given together".into()));
         }
+        if params.get("target_length_nm").is_none() && ["target", "from", "to"].iter().any(|key| params.get(*key).is_some()) {
+            return Err(CommandError::InvalidParams("target, from and to describe a target_length_nm measurement".into()));
+        }
+        let group = if modes[2] { Some(self.group_baseline(params)?) } else { None };
+        self.validate_project_command(TUNE_TRACK_LENGTH, params)?;
+        let id: Uuid = param(params, "track")?;
         let (add, target) = match modes {
             [true, _, _] => (param::<i64>(params, "add_length_nm")?, None),
             _ => {
-                let measured = if modes[1] { self.tuning_baseline(params, id)? } else { self.group_baseline(params, id)? };
+                let measured = match group {
+                    Some(measured) => measured,
+                    None => self.tuning_baseline(params, id)?,
+                };
                 if measured.target_nm <= measured.length_nm {
                     return Err(CommandError::InvalidParams(format!(
                         "the {} is already {} nm, at or above the {} nm target; a meander only adds length",
@@ -227,9 +254,6 @@ impl Session {
                 (measured.target_nm - measured.length_nm, Some(measured))
             }
         };
-        if params.get("target_length_nm").is_none() && ["target", "from", "to"].iter().any(|key| params.get(*key).is_some()) {
-            return Err(CommandError::InvalidParams("target, from and to describe a target_length_nm measurement".into()));
-        }
         let snapshot = self.snapshot().ok_or_else(|| CommandError::Unavailable("no project is open".into()))?;
         let board = snapshot.resolve_board(params.get("board").and_then(Value::as_str))?;
         let view = snapshot.board_view(board).ok_or_else(|| CommandError::Unavailable("Board unavailable.".into()))?;

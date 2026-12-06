@@ -5032,7 +5032,6 @@ impl Session {
             return self.replace_track_path(params);
         }
         if id == TUNE_TRACK_LENGTH {
-            self.validate_project_command(id, params)?;
             return self.tune_track_length(params);
         }
         if id == UNROUTE_CONNECTION {
@@ -5798,7 +5797,6 @@ impl Session {
                 self.replace_track_path(params)?;
             }
             TUNE_TRACK_LENGTH => {
-                self.validate_project_command(id, params)?;
                 self.tune_track_length(params)?;
             }
             UNROUTE_CONNECTION => {

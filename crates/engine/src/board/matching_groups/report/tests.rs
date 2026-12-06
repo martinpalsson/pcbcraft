@@ -516,3 +516,45 @@ fn tuning_toward_a_group_refuses_bad_requests() {
     assert_eq!(session.revision(), revision);
     assert_eq!(crate::persistence::encode_documents(session.snapshot().unwrap()).unwrap(), before, "refusals change nothing");
 }
+
+/// A group request is checked in order: the member, its measurement and the group target come
+/// before the meander parameters. Without `amplitude_max_nm`, a member outside the group, an
+/// unmeasured member and a group without a known target each get their own refusal, an
+/// unmeasured member is named before the unknown target it causes, and only a request whose
+/// target is resolved reports the missing amplitude.
+#[test]
+fn tuning_toward_a_group_checks_the_target_before_the_meander() {
+    let (mut session, nets) = two_nets();
+    route(&mut session, &nets[0], 3_000_000);
+    let group = json!(create(&mut session, &[nets[0].net, nets[1].net], None, json!({"kind":"absolute","length_nm":100_000})));
+    let (routed, unrouted) = (json!({"kind":"net","net":nets[0].net}), json!({"kind":"net","net":nets[1].net}));
+    let track = tracks_above(&session, nets[0].ends[0].y_nm)[0];
+    let revision = session.revision();
+    let tune = |session: &mut Session, member: &Value, amplitude: Option<i64>| {
+        let mut params = json!({"expected_revision":session.revision(),"track":track,"group":group,"member":member});
+        if let Some(amplitude) = amplitude {
+            params["amplitude_max_nm"] = json!(amplitude);
+        }
+        session.execute(crate::TUNE_TRACK_LENGTH, &params).unwrap_err().to_string()
+    };
+
+    let stranger = json!({"kind":"net","net":Uuid::from_u128(8)});
+    assert!(tune(&mut session, &stranger, None).contains("is not in matching group"));
+    let error = tune(&mut session, &unrouted, None);
+    assert!(error.contains("the member's length is not_connected"), "the member is named before the target: {error}");
+    let error = tune(&mut session, &routed, None);
+    assert!(error.contains("has no target length"), "the target is named before the amplitude: {error}");
+    assert!(!error.contains("amplitude_max_nm"), "{error}");
+    assert!(tune(&mut session, &routed, Some(3_000_000)).contains("has no target length"));
+
+    // With both members routed the target is known, and the missing amplitude is reported.
+    route(&mut session, &nets[1], 4_500_000);
+    let error = tune(&mut session, &routed, None);
+    assert!(error.contains("amplitude_max_nm"), "{error}");
+    // A member already within tolerance is refused as such, also without an amplitude.
+    let long_track = tracks_above(&session, nets[1].ends[0].y_nm)[1];
+    let params = json!({"expected_revision":session.revision(),"track":long_track,"group":group,"member":unrouted});
+    let error = session.execute(crate::TUNE_TRACK_LENGTH, &params).unwrap_err().to_string();
+    assert!(error.contains("already within the group's 100000 nm tolerance"), "{error}");
+    assert_eq!(session.revision(), revision + 1, "only the second route changed the board");
+}

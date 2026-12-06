@@ -81,15 +81,17 @@ for a net, its routed path between its two pads; for a path, the whole path thro
 parts. The track must lie on that measured path, on any of a path's segments. Afterwards the
 report measures the member at the target, within the tuner's error.
 
-It is refused, with the board unchanged, when:
+It is refused, with the board unchanged, when one of these holds. They are checked in this
+order, and all of them before the meander parameters such as `amplitude_max_nm`, so the first
+refusal names the most basic problem:
 
-- the group UUID is unknown, or `member` is not one of its members;
 - `add_length_nm`, `target_length_nm`, `target`, `from` or `to` is given as well, or `group`
   without `member`;
-- the group has no target: its reference is not measured, or an `absolute` group has an
-  unmeasured member, so its longest member is not known;
+- the group UUID is unknown, or `member` is not one of its members;
 - the member is not `measured`; the refusal gives its status and reasons;
 - the track is not on the member's measured path;
+- the group has no target: its reference is not measured, or an `absolute` group has an
+  unmeasured member, so its longest member is not known;
 - the member is already within the group's tolerance of the target: nothing needs to change;
 - the member is longer than the target by more than the tolerance. A meander only adds length,
   so shorten that member or tune the others.
