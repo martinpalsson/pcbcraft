@@ -1054,6 +1054,23 @@
                     "to"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "const": "pair"
+                    },
+                    "pair": {
+                      "format": "uuid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "pair"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -1131,6 +1148,23 @@
                   "kind",
                   "from",
                   "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "pair"
+                  },
+                  "pair": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "pair"
                 ],
                 "type": "object"
               },
@@ -1321,6 +1355,23 @@
                     "to"
                   ],
                   "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "const": "pair"
+                    },
+                    "pair": {
+                      "format": "uuid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "pair"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -1398,6 +1449,23 @@
                   "kind",
                   "from",
                   "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "pair"
+                  },
+                  "pair": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "pair"
                 ],
                 "type": "object"
               },
@@ -2346,34 +2414,6 @@
               },
               {
                 "additionalProperties": false,
-                "properties": {
-                  "clear": {
-                    "items": {
-                      "enum": [
-                        "color",
-                        "width_cp"
-                      ],
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "color": {
-                    "items": {
-                      "maximum": 255,
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "maxItems": 3,
-                    "minItems": 3,
-                    "type": "array"
-                  },
-                  "width_cp": {
-                    "maximum": 800,
-                    "minimum": 50,
-                    "type": "integer"
-                  }
-                },
                 "allOf": [
                   {
                     "not": {
@@ -2418,6 +2458,34 @@
                     }
                   }
                 ],
+                "properties": {
+                  "clear": {
+                    "items": {
+                      "enum": [
+                        "color",
+                        "width_cp"
+                      ],
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "color": {
+                    "items": {
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "width_cp": {
+                    "maximum": 800,
+                    "minimum": 50,
+                    "type": "integer"
+                  }
+                },
                 "type": "object"
               }
             ]
