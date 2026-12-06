@@ -244,6 +244,8 @@ enum ParamKind {
     MatchingReference,
     /// A matching-group length tolerance; its sign and bound are checked by the command.
     MatchingTolerance,
+    /// An optional matching-group intra-pair skew limit, or null; its sign and bound are checked by the command.
+    MatchingPairSkew,
     TrackReplacements,
     ViaMoves,
     AlignMode,
@@ -460,6 +462,7 @@ impl ParamKind {
             Self::MatchingMembers => board::matching_groups::members_schema(),
             Self::MatchingReference => board::matching_groups::reference_schema(),
             Self::MatchingTolerance => board::matching_groups::tolerance_schema(),
+            Self::MatchingPairSkew => board::matching_groups::pair_skew_schema(),
             Self::PreviousRoute => {
                 let mut schema = board::track::path_schema();
                 schema["minItems"] = json!(0);
@@ -897,6 +900,7 @@ impl ParamKind {
             Self::MatchingMembers => board::matching_groups::validate_members_param(value),
             Self::MatchingReference => board::matching_groups::validate_reference_param(value),
             Self::MatchingTolerance => board::matching_groups::validate_tolerance_param(value),
+            Self::MatchingPairSkew => board::matching_groups::validate_pair_skew_param(value),
             Self::ZoneOptions => serde_json::from_value::<board::zones::Options>(value.clone())
                 .map_err(|_| "must contain complete zone options")
                 .and_then(|options| options.validate().map_err(|_| "zone option values are out of range")),
@@ -1335,6 +1339,12 @@ const MATCHING_GROUP_TOLERANCE: Param = Param {
     name: "tolerance",
     summary: "absolute: longest minus shortest member; relative_to_reference: each member against the reference; length_nm from 1 nm to 1 m",
     kind: ParamKind::MatchingTolerance,
+};
+const MATCHING_GROUP_PAIR_SKEW: Param = Param {
+    required: false,
+    name: "max_pair_skew_nm",
+    summary: "Optional largest |positive minus negative| skew each pair member may have, 1 nm to 1 m; omit or null for none",
+    kind: ParamKind::MatchingPairSkew,
 };
 const MATCHING_GROUP_DRY_RUN: Param =
     Param { required: false, name: "dry_run", summary: "Validate the same edit and report it without publishing", kind: ParamKind::Flag };
@@ -3649,13 +3659,14 @@ const CATALOG: &[Command] = &[
             MATCHING_GROUP_MEMBERS,
             MATCHING_GROUP_REFERENCE,
             MATCHING_GROUP_TOLERANCE,
+            MATCHING_GROUP_PAIR_SKEW,
             MATCHING_GROUP_DRY_RUN,
         ],
     },
     Command {
         id: board::matching_groups::UPDATE,
         title: "Update Matching Group",
-        summary: "Replace a matching group's name, members, reference and tolerance, keeping its UUID, in one undo step, or validate it without changing the board.",
+        summary: "Replace a matching group's name, members, reference, tolerance and pair skew limit, keeping its UUID, in one undo step, or validate it without changing the board.",
         params: &[
             BOARD,
             EXPECTED_REVISION,
@@ -3664,6 +3675,7 @@ const CATALOG: &[Command] = &[
             MATCHING_GROUP_MEMBERS,
             MATCHING_GROUP_REFERENCE,
             MATCHING_GROUP_TOLERANCE,
+            MATCHING_GROUP_PAIR_SKEW,
             MATCHING_GROUP_DRY_RUN,
         ],
     },
