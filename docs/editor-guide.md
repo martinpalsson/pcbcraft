@@ -211,7 +211,9 @@ the editor viewport.
 Under **Appearance → Schematic canvas**, **Paper background** defaults to
 **Uniform**: the page is the canvas colour. With **Dark** and **Light** the
 surround is that colour too and there is no paper shadow; under a shared Craft
-theme the surround is the theme's backdrop and the page casts a shadow. **Shaded** uses
+theme the surround is the theme's backdrop and the page casts a shadow, unless
+a custom **Canvas color** is set: that colour then fills the surround too and
+the page has no shadow. **Shaded** uses
 the theme's paper fill; **Custom** enables the **Sheet color** picker. **Canvas
 color** changes the schematic editing surface. Both colours follow the active
 theme until overridden, with separate light/dark choices. **Use theme** clears

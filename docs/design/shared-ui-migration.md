@@ -130,9 +130,13 @@ viewport colour, moved off the paper until the page edge shows
 (`paper::stage_and_paper`, ported from SolidCraft's drawing sheet page). The
 schematic paper and the Parts Library symbol preview draw as that sheet with a
 soft shadow (`paper::card`); the symbol editor fills its canvas with it. The
-optional shaded paper is the field colour, and wires, no-connects, highlights
-and the symbol body take the theme colours with those roles, mixed until they
-read at 3:1 on the canvas and paper. Icons take the
+optional shaded paper is the field colour, and wires, no-connects and
+highlights take the theme colours with those roles. Each ink is mixed toward
+black or white until it reads at 3:1 on the canvas and paper; when no mix does
+on every surface, the better of plain black or white is used, so 3:1 is a
+best-effort target rather than a guarantee. The symbol body is the paper tinted
+toward the theme's warning colour, tinted further when it sits too close to the
+canvas or paper by RGB distance, with no contrast check. Icons take the
 theme's icon palette. Stackup material colours stay PCBcraft's own for the
 theme's dark or light base. Imported
 files go through `theme_files::parse` and `theme_files::add` and are saved in

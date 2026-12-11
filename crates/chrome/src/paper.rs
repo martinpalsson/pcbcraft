@@ -24,7 +24,9 @@ pub struct Appearance {
     /// The workspace around a sheet with paper. A sheet without paper fills the whole area with
     /// `canvas`, since everything there is drawing surface.
     pub surround: Color32,
-    /// None keeps the canvas uniform, including removal of the paper shadow.
+    /// The paper fill. `None` fills the page with `canvas` (see [`Appearance::fill`]); the page
+    /// still casts a shadow when `canvas` differs from `surround`, as [`Appearance::lifted`]
+    /// decides.
     pub paper: Option<Color32>,
 }
 

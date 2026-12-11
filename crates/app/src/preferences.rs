@@ -342,6 +342,8 @@ impl Preferences {
     /// Resolve canvas and paper colours from the current palette, including System theme changes.
     /// Missing overrides follow the theme. Uniform mode fills the paper with the canvas colour;
     /// the surround is the theme's backdrop, which differs from the canvas under a shared theme.
+    /// A personal canvas colour is the exception: it fills the surround too, so a uniform page
+    /// with that override is one colour and casts no shadow, under a shared theme as well.
     pub(crate) fn paper(&self) -> pcbcraft_chrome::paper::Appearance {
         let t = pcbcraft_chrome::Tokens::get();
         let dark = pcbcraft_chrome::theme::is_dark();

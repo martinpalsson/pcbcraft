@@ -1059,7 +1059,10 @@ fn preview_reserves_space_and_preserves_live_drag() {
 }
 
 /// Library content cannot paint over the shared pane tab, even though its background
-/// fills the pane. Closing uses the same host action as schematic/PCB panes.
+/// fills the pane. With the library open in both halves of a split, no rectangle filled with the
+/// workspace backdrop and narrower than the window (a docked card's frame, not the full-window
+/// fill) may cover the centre of either pane's tab header. Closing one pane uses the same host
+/// action as schematic/PCB panes and leaves the view unsplit.
 #[test]
 fn split_library_keeps_shared_headers_visible_and_usable() {
     let mut h = fixture(1800.);

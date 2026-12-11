@@ -930,6 +930,25 @@ fn default_uniform_background_canvas_colored_wire_keeps_a_cue() {
     assert_matching_wire_has_cue(&h, canvas, "default uniform canvas");
 }
 
+/// Under a shared theme the surround outside the page differs from the canvas even on a uniform
+/// page. A wire whose saved colour equals only the surround must still count as matching a
+/// surface, or the unselected part of it beyond the page edge has no underlay and disappears.
+/// Shaded and custom paper keep the same rule; a colour matching no surface needs no cue.
+#[test]
+fn wire_matching_only_the_surround_counts_as_on_a_surface() {
+    let canvas = egui::Color32::from_rgb(0xF4, 0xF1, 0xEA);
+    let surround = egui::Color32::from_rgb(0xC8, 0xC4, 0xBC);
+    let shaded = egui::Color32::from_rgb(0xE6, 0xE2, 0xD8);
+    let other = egui::Color32::from_rgb(0x20, 0x80, 0x40);
+    for fill in [None, Some(shaded)] {
+        let paper = pcbcraft_chrome::paper::Appearance { canvas, surround, paper: fill };
+        assert!(super::matches_any_surface(surround, paper), "surround-coloured wire with paper {fill:?}");
+        assert!(super::matches_any_surface(canvas, paper), "canvas-coloured wire with paper {fill:?}");
+        assert_eq!(super::matches_any_surface(shaded, paper), fill.is_some(), "paper-coloured wire with paper {fill:?}");
+        assert!(!super::matches_any_surface(other, paper), "unrelated wire with paper {fill:?}");
+    }
+}
+
 /// A wire whose saved colour matches the resolved surface also gets the cue under Shaded and Custom
 /// paper, where the sheet is filled with the shaded or custom colour rather than the canvas.
 #[test]

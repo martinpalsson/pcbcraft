@@ -1462,6 +1462,10 @@ pub fn left_card(ui: &mut Ui, id: &'static str, title: &str, add: impl FnOnce(&m
 }
 
 /// The docked card both sides share: a title and optional Close button over a scrolling body.
+/// The card sits in a fixed-width, non-resizable side panel (at most 260 points or two fifths of
+/// the available width) whose frame is filled with the workspace backdrop, so the strip around
+/// the card matches the surround outside a schematic sheet rather than the sheet itself.
+/// `bottom_clearance`, capped at two fifths of the height, keeps the card above overlays.
 /// Return whether the button was clicked; persistent cards always return false.
 fn docked_card(ui: &mut Ui, panel: Panel, title: &str, bottom_clearance: f32, closable: bool, add: impl FnOnce(&mut Ui)) -> bool {
     let t = Tokens::get();

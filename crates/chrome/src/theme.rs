@@ -579,11 +579,14 @@ impl Tokens {
     /// is the theme's opaque sheet paper for that base (`paper_white` or `paper_dark`, as
     /// SolidCraft's sheet that follows the theme), and the backdrop around it the theme's
     /// viewport, moved until the two stand apart ([`crate::paper::stage_and_paper`]). The
-    /// optional shaded paper is the theme's field colour. Lines and marks read at 3:1 at least,
-    /// as in PCBcraft's own palettes. Symbol and frame ink is the sheet's own ink; the other inks
-    /// keep the meaning of PCBcraft's own (green wires, blue no-connects, a warm highlight and
-    /// symbol body) through the theme colour with that role. Each is mixed toward black or white
-    /// until it reads on the canvas, the paper and, for symbol ink, the body fill.
+    /// optional shaded paper is the theme's field colour. Symbol and frame ink is the sheet's own
+    /// ink; the other inks keep the meaning of PCBcraft's own (green wires, blue no-connects, a
+    /// warm highlight) through the theme colour with that role. Each ink is mixed toward black or
+    /// white until it reads at 3:1 on the canvas, the paper and, for symbol ink, the body fill;
+    /// when no mix reaches that on every surface, plain black or white, whichever reads better,
+    /// is used ([`legible_on`]). The symbol body is the paper tinted toward the warning colour,
+    /// more strongly when it sits too close to the canvas or paper by RGB distance; it has no
+    /// contrast check.
     fn with_themed_drawing(mut self, dark: bool, theme: &solidcraft_theme::Tokens) -> Self {
         let (sheet, sheet_ink) = if dark { (theme.paper_dark, theme.paper_dark_ink) } else { (theme.paper_white, theme.paper_ink) };
         let (stage, canvas) = crate::paper::stage_and_paper(sheet, self.backdrop);
