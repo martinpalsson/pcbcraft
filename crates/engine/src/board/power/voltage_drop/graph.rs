@@ -400,11 +400,12 @@ pub(crate) enum ZoneCopper {
     /// Zones join nothing; [`Topology::zone_touched`] records the net's copper they touch, so the
     /// route measurement can refuse a length a pour may shorten. The completed fill's island
     /// contacts decide when there is one. While the fill is pending, failed or removed, each
-    /// same-net zone's authored outline stands in on its own layers, so a path's status does not
-    /// depend on whether a fill happens to be cached. Retained fill lies inside its outline, so
-    /// the fallback only errs towards `ambiguous`: copper touching the outline where the fill
-    /// left a gap (clearance, thermal relief, a removed island) counts as touched until a fill
-    /// shows otherwise.
+    /// same-net zone's authored outline stands in on its own layers, so copper a pour may reach
+    /// is detected before any fill exists, instead of being measured as if the zone were absent.
+    /// Retained fill lies inside its outline, so the fallback only errs towards `ambiguous`:
+    /// copper touching the outline where the fill left a gap (clearance, thermal relief, a
+    /// removed island) counts as touched until a fill shows otherwise, and such a path can
+    /// change from `ambiguous` to `measured` after a refill.
     TouchedFillOrOutline,
     /// Zones are ignored: no contacts are looked up and `zone_touched` stays empty. For callers
     /// that only read the routed edges.
