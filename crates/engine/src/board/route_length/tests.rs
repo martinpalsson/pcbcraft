@@ -610,3 +610,46 @@ fn zone_outline_counts_only_on_its_layers() {
     let path = path_across_fill_states(&mut session, &from, &to, &target);
     assert_eq!(path["status"], "ambiguous", "a zone on both layers touches the top path: {path}");
 }
+
+/// #1167: the outline stand-in errs only towards `ambiguous`. A same-net zone whose outline
+/// covers the path's bottom segment but whose minimum island area exceeds the outline's own
+/// area keeps no fill: minimum-area removal drops an island whatever copper it touches. The
+/// path is `ambiguous` while unpoured, `measured` once that completed fill is current, and
+/// `ambiguous` again after Remove pours. With no area limit the same zone's fill touches the
+/// path (see `zone_contact_is_ambiguous_with_or_without_a_fill`), so the gap is the removal's.
+#[test]
+fn outline_flags_a_path_the_completed_fill_leaves_clear() {
+    use crate::board::{fill::RemovalReason, zones::Options};
+    let (session, from, to, _, _) = routed_path();
+    let middle = bottom_middle(&session, &from, &to);
+    // The 2 mm square outline encloses 4 mm², so a 5 mm² limit removes all of its fill.
+    let options = Options { min_island_area_nm2: 5_000_000_000_000, ..Options::default() };
+    let (mut session, from, to, target) = routed_path_with_zone(|layers| json!({"layer": layers[0], "options": options}), middle);
+    let board = view(&session).target.board;
+    let zone = view(&session).zones()[0].id;
+
+    assert!(view(&session).filled_zones().is_none(), "the zone starts unpoured");
+    let pending = measure(&mut session, &target, Some((&from, &to))).unwrap()["route_length"]["path"].clone();
+    assert_eq!(pending["status"], "ambiguous", "the outline covers the path: {pending}");
+    assert!(pending["reasons"][0].as_str().unwrap().contains("same-net zone"), "{pending}");
+
+    session.apply(crate::REFILL_ZONES, &json!({"board":board})).unwrap();
+    let (_, fill) = view(&session).completed_zone_fill().expect("the refill completed and is current");
+    let poured = fill.zones.iter().find(|filled| filled.id == zone).expect("the zone was filled");
+    assert!(poured.islands.is_empty(), "no island of the zone is retained");
+    assert!(!poured.removed.is_empty(), "the fill produced material and then removed it");
+    assert!(poured.removed.iter().all(|island| island.reason == RemovalReason::MinimumArea), "{:?}", poured.removed);
+    let y = middle.y_nm as f64;
+    assert!(
+        poured.removed.iter().any(|island| island.bounds_nm[1] <= y && y <= island.bounds_nm[3]),
+        "a removed island spanned the path segment: {:?}",
+        poured.removed
+    );
+    let filled = measure(&mut session, &target, Some((&from, &to))).unwrap()["route_length"]["path"].clone();
+    assert_eq!(filled["status"], "measured", "the completed fill leaves the path clear: {filled}");
+
+    session.execute(crate::UNFILL_ZONES, &json!({})).unwrap();
+    assert!(view(&session).completed_zone_fill().is_none(), "Remove pours leaves no current fill");
+    let removed = measure(&mut session, &target, Some((&from, &to))).unwrap()["route_length"]["path"].clone();
+    assert_eq!(removed, pending, "without a current fill the outline flags the path again");
+}
