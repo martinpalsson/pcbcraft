@@ -8,16 +8,21 @@
 //! and after the edit:
 //!
 //! - `connectivity`: groups of pins and named anchors on the addressed sheet that were
-//!   joined, split or kept together under another name, in the same form that
-//!   `schematic.align_symbols` reports as `connectivity_changes`;
+//!   joined, split or kept together under another name, as `schematic.align_symbols` reports
+//!   in `connectivity_changes`, with the nets of a join or split counted in `from_count` or
+//!   `into_count`;
 //! - `net_ids`: persistent net identities that stopped being active (retired, made
 //!   ambiguous) or became active, each with the net name it had.
 //!
-//! Each list holds at most [`MAX_REPORTED_NET_CHANGES`] rows, with its total `count` and a
-//! `truncated` flag. With `dry_run: true` the same commands plan, prepare and report the edit
+//! The report is bounded as a whole: at most [`MAX_REPORTED_NET_CHANGES`] rows per list, at
+//! most [`MAX_REPORTED_DETAIL`] names or identities inside one row, and at most
+//! [`MAX_REPORT_BYTES`] of compact JSON for both lists together. Each list gives its total
+//! `count`, each row the total of its nested list, and a list's `truncated` is true when rows
+//! or nested entries were left out of it. Entries past a limit are counted, not built. With `dry_run: true` the same commands plan, prepare and report the edit
 //! without publishing it: the revision, Undo/Redo and the edit observer stay as they were.
 //! Moves keep their connections by default; the report is how a caller notices when one did not.
 
+use super::align::{ConnectivityChange, ConnectivityDiff};
 use crate::{CommandError, Project, Session, nets::State};
 use serde_json::{Value, json};
 use std::{
@@ -28,6 +33,16 @@ use uuid::Uuid;
 
 /// The most rows each `net_changes` list carries; further rows are only counted.
 pub const MAX_REPORTED_NET_CHANGES: usize = 256;
+
+/// The most net names or identities one row carries in `from`, `into`, `successors` or
+/// `branches`; further ones are only counted.
+pub const MAX_REPORTED_DETAIL: usize = 32;
+
+/// The most compact JSON bytes one `net_changes` report takes, both lists together.
+pub const MAX_REPORT_BYTES: usize = 64 << 10;
+
+/// Bytes of [`MAX_REPORT_BYTES`] kept for the report around its rows: the keys, counts and flags.
+const ENVELOPE_BYTES: usize = 256;
 
 /// Whether `command` is a schematic move or transform that reports `net_changes` from
 /// `execute` and accepts `dry_run`.
@@ -41,43 +56,135 @@ pub fn is_dry_run(command: &str, params: &Value) -> bool {
     reports_net_changes(command) && crate::board::transform::is_dry_run(params)
 }
 
-/// Compare `before` and `after`, two whole projects of the same document, and build the
-/// `net_changes` report. `sheet` is the `sheet` parameter of the edit, naming the sheet whose
-/// connectivity is compared (the root sheet when `None`). An unknown sheet compares nothing
-/// there, since the edit itself refuses it. Identical projects give empty lists without
-/// computing connectivity.
-pub(crate) fn report(before: &Project, after: &Project, sheet: Option<&str>) -> Value {
-    if std::ptr::eq(before, after) {
-        return json!({"connectivity": bounded(Vec::new()), "net_ids": bounded(Vec::new())});
+/// One bounded list of a report, built row by row against a share of the report's byte budget.
+struct ReportList {
+    /// Compact JSON bytes still available to rows and their nested entries.
+    bytes_left: usize,
+    /// A row did not fit, so the list stays a prefix and later rows are only counted.
+    full: bool,
+    count: usize,
+    truncated: bool,
+    changes: Vec<Value>,
+}
+
+impl ReportList {
+    fn new(bytes_left: usize) -> Self {
+        Self { bytes_left, full: false, count: 0, truncated: false, changes: Vec::new() }
     }
-    let connectivity = before
-        .resolve_sheet(sheet)
-        .ok()
-        .and_then(|target| Some((before.for_sheet(target)?, after.for_sheet(target)?)))
-        .map(|(old, new)| super::align::connectivity_changes(&old, &new))
-        .unwrap_or_default();
-    json!({"connectivity": bounded(connectivity), "net_ids": bounded(identity_changes(before, after))})
+
+    /// Charge `value` and a list separator to the budget. A value that does not fit returns
+    /// false and leaves the budget unchanged.
+    fn charge(&mut self, value: &Value) -> bool {
+        match self.bytes_left.checked_sub(value.to_string().len() + 1) {
+            Some(left) => {
+                self.bytes_left = left;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Count one row and, while the list has room, build and add it. `row` is not called for a
+    /// row past [`MAX_REPORTED_NET_CHANGES`] or after one that did not fit the bytes left.
+    fn push(&mut self, row: impl FnOnce() -> Value) -> bool {
+        self.count += 1;
+        if !self.full && self.changes.len() < MAX_REPORTED_NET_CHANGES {
+            let row = row();
+            if self.charge(&row) {
+                self.changes.push(row);
+                return true;
+            }
+            self.full = true;
+        }
+        self.truncated = true;
+        false
+    }
+
+    /// Like [`Self::push`], for a row with a nested list: `field` holds the first
+    /// [`MAX_REPORTED_DETAIL`] of `entries` that fit the bytes left, and `count_field` their
+    /// total `count`. Entries past either limit are never read.
+    fn push_with(
+        &mut self,
+        field: &'static str,
+        count_field: &'static str,
+        count: usize,
+        entries: impl Iterator<Item = Value>,
+        row: impl FnOnce() -> Value,
+    ) {
+        let added = self.push(|| {
+            let mut row = row();
+            row[field] = json!([]);
+            row[count_field] = json!(count);
+            row
+        });
+        if !added {
+            return;
+        }
+        let mut carried = Vec::new();
+        for entry in entries.take(MAX_REPORTED_DETAIL) {
+            if !self.charge(&entry) {
+                break;
+            }
+            carried.push(entry);
+        }
+        self.truncated |= carried.len() < count;
+        if let Some(row) = self.changes.last_mut() {
+            row[field] = Value::Array(carried);
+        }
+    }
+
+    fn into_value(self) -> Value {
+        json!({"count": self.count, "truncated": self.truncated, "changes": self.changes})
+    }
 }
 
-/// A report list: the first [`MAX_REPORTED_NET_CHANGES`] rows, their total and whether rows
-/// were left out.
-fn bounded(rows: Vec<Value>) -> Value {
-    let count = rows.len();
-    json!({
-        "count": count,
-        "truncated": count > MAX_REPORTED_NET_CHANGES,
-        "changes": rows.into_iter().take(MAX_REPORTED_NET_CHANGES).collect::<Vec<_>>(),
-    })
+/// Compare `before` and `after`, two whole projects of the same document, and build the
+/// `net_changes` report within [`MAX_REPORT_BYTES`]. `sheet` is the `sheet` parameter of the
+/// edit, naming the sheet whose connectivity is compared (the root sheet when `None`). An
+/// unknown sheet compares nothing there, since the edit itself refuses it. Identical projects
+/// give empty lists without computing connectivity. Connectivity rows take at most half of the
+/// bytes and identity rows what is left, so neither list can crowd out the other.
+pub(crate) fn report(before: &Project, after: &Project, sheet: Option<&str>) -> Value {
+    let total = MAX_REPORT_BYTES - ENVELOPE_BYTES;
+    let mut connectivity = ReportList::new(total / 2);
+    if std::ptr::eq(before, after) {
+        return json!({"connectivity": connectivity.into_value(), "net_ids": ReportList::new(0).into_value()});
+    }
+    if let Some((old, new)) = before.resolve_sheet(sheet).ok().and_then(|target| Some((before.for_sheet(target)?, after.for_sheet(target)?))) {
+        connectivity_rows(&old, &new, &mut connectivity);
+    }
+    let mut net_ids = ReportList::new(total - total / 2 + connectivity.bytes_left);
+    identity_rows(before, after, &mut net_ids);
+    json!({"connectivity": connectivity.into_value(), "net_ids": net_ids.into_value()})
 }
 
-/// Persistent net identities whose authority changed between `before` and `after`, in UUID
-/// order: every identity active before and not after (`retired` with its reason and
-/// successors, `ambiguous` with its candidate branches, or `removed` when the record is
+/// Add every join, split and rename between two projections of one sheet to `list`, naming at
+/// most [`MAX_REPORTED_DETAIL`] nets of each join or split and giving their total.
+fn connectivity_rows(before: &Project, after: &Project, list: &mut ReportList) {
+    for change in ConnectivityDiff::new(before, after).changes() {
+        match change {
+            ConnectivityChange::Joined { net, from } => {
+                list.push_with("from", "from_count", from.len(), from.names().map(Value::from), || json!({"change": "joined", "net": net}));
+            }
+            ConnectivityChange::Split { net, into } => {
+                list.push_with("into", "into_count", into.len(), into.names().map(Value::from), || json!({"change": "split", "net": net}));
+            }
+            ConnectivityChange::Renamed { from, to } => {
+                list.push(|| json!({"change": "renamed", "from": from, "to": to}));
+            }
+        }
+    }
+}
+
+/// Add the persistent net identities whose authority changed between `before` and `after` to
+/// `list`, in UUID order: every identity active before and not after (`retired` with its reason
+/// and successors, `ambiguous` with its candidate branches, or `removed` when the record is
 /// gone), then every identity active after and not before (`added`). Each row names the net
-/// as it read where the identity was active, or `null` when no current net carries it.
-fn identity_changes(before: &Project, after: &Project) -> Vec<Value> {
-    if std::sync::Arc::ptr_eq(&before.net_registry.records, &after.net_registry.records) {
-        return Vec::new();
+/// as it read where the identity was active, or `null` when no current net carries it. Nested
+/// identities are limited like the names in [`connectivity_rows`].
+fn identity_rows(before: &Project, after: &Project, list: &mut ReportList) {
+    if Arc::ptr_eq(&before.net_registry.records, &after.net_registry.records) {
+        return;
     }
     let active = |project: &Project| -> BTreeSet<Uuid> {
         project.net_registry.records.iter().filter(|record| matches!(record.state, State::Active {})).map(|record| record.id).collect()
@@ -85,40 +192,50 @@ fn identity_changes(before: &Project, after: &Project) -> Vec<Value> {
     let (old, new) = (active(before), active(after));
     let ended: Vec<_> = old.difference(&new).copied().collect();
     let started: Vec<_> = new.difference(&old).copied().collect();
-    if ended.is_empty() && started.is_empty() {
-        return Vec::new();
-    }
-    let (old_names, new_names) = (names(before), names(after));
-    let mut rows = Vec::with_capacity(ended.len() + started.len());
+    // Only identities that can still get a row need their names resolved.
+    let old_names = names(before, &ended.iter().copied().take(MAX_REPORTED_NET_CHANGES).collect());
+    let room = MAX_REPORTED_NET_CHANGES.saturating_sub(ended.len());
+    let new_names = names(after, &started.iter().copied().take(room).collect());
     for id in ended {
-        let mut row = json!({"id": id, "name": old_names.get(&id)});
+        let row = |change: &str| json!({"id": id, "name": old_names.get(&id), "change": change});
         match after.net_registry.record(id).map(|record| &record.state) {
             Some(State::Retired { reason, successors, .. }) => {
-                row["change"] = json!("retired");
-                row["reason"] = json!(reason);
-                row["successors"] = json!(successors);
+                let entries = successors.iter().map(|id| json!(id));
+                list.push_with("successors", "successors_count", successors.len(), entries, || {
+                    let mut row = row("retired");
+                    row["reason"] = json!(reason);
+                    row
+                });
             }
             Some(State::Ambiguous { branches, .. }) => {
-                row["change"] = json!("ambiguous");
-                row["branches"] = json!(branches);
+                let entries = branches.iter().map(|id| json!(id));
+                list.push_with("branches", "branches_count", branches.len(), entries, || row("ambiguous"));
             }
             // Active cannot occur: `ended` holds only identities not active after.
-            Some(State::Active {}) | None => row["change"] = json!("removed"),
+            Some(State::Active {}) | None => {
+                list.push(|| row("removed"));
+            }
         }
-        rows.push(row);
     }
     for id in started {
-        rows.push(json!({"id": id, "name": new_names.get(&id), "change": "added"}));
+        list.push(|| json!({"id": id, "name": new_names.get(&id), "change": "added"}));
     }
-    rows
 }
 
-/// The readable net name of each active persistent identity in `project`. A project whose
-/// identities cannot be resolved names none of them; the IDs are still reported.
-fn names(project: &Project) -> BTreeMap<Uuid, String> {
+/// The readable net name of each persistent identity of `wanted` that is active in `project`. A
+/// project whose identities cannot be resolved names none of them; the IDs are still reported.
+/// Connectivity is not computed when nothing is wanted.
+fn names(project: &Project, wanted: &BTreeSet<Uuid>) -> BTreeMap<Uuid, String> {
+    if wanted.is_empty() {
+        return BTreeMap::new();
+    }
     let Ok(ids) = project.persistent_net_ids() else { return BTreeMap::new() };
     let electrical = project.electrical_connectivity();
-    ids.into_iter().enumerate().filter_map(|(row, id)| Some((id?, electrical.net_name(row)))).collect()
+    ids.into_iter()
+        .enumerate()
+        .filter_map(|(row, id)| Some((row, id.filter(|id| wanted.contains(id))?)))
+        .map(|(row, id)| (id, electrical.net_name(row)))
+        .collect()
 }
 
 impl Session {

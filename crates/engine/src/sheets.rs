@@ -302,7 +302,7 @@ impl Session {
         let Some((project, mut transaction)) = self.sheet_transaction(id, params)? else {
             return Ok(self.revision);
         };
-        self.change(project)?;
+        self.change_with_relocated_anchors(project, transaction.relocated_net_anchors)?;
         self.wire_lineage = transaction.wire_lineage.take();
         Ok(self.revision)
     }
@@ -348,8 +348,8 @@ impl Session {
     /// would change nothing. The project, revision, Undo/Redo and the edit observer are left
     /// untouched; a refusal is the one the commit would meet.
     pub(crate) fn planned_sheet_edit(&self, id: &str, params: &Value) -> Result<Option<Arc<Project>>, CommandError> {
-        let Some((project, _)) = self.sheet_transaction(id, params)? else { return Ok(None) };
-        Ok(Some(self.prepare_change(project)?.snapshot))
+        let Some((project, transaction)) = self.sheet_transaction(id, params)? else { return Ok(None) };
+        Ok(Some(self.prepare_change_with_relocated_anchors(project, &transaction.relocated_net_anchors)?.snapshot))
     }
 
     /// Create, rename or delete a sheet in one project undo step. Names are unique without case;

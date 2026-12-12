@@ -1331,6 +1331,54 @@ mod reply_size_tests {
         }
     }
 
+    /// One edit that splits a net into more branches than a report row carries, and the one that
+    /// joins them again, answer the same bounded `net_changes` headless and live: the first
+    /// names, the total and the truncation flag, within the report's byte budget.
+    #[test]
+    fn dense_schematic_move_bounds_net_changes_alike_headless_and_live() {
+        use pcbcraft_engine::schematic::net_changes::{MAX_REPORT_BYTES, MAX_REPORTED_DETAIL};
+        use pcbcraft_engine::{MOVE_ITEMS, PLACE_SYMBOL, net_labels};
+
+        let g = pcbcraft_engine::schematic::GRID_NM;
+        let pins = MAX_REPORTED_DETAIL + 4;
+        let mut headless = Session::default();
+        headless.apply("project.new", &json!({"name":"Dense net changes"})).unwrap();
+        for index in 0..pins as i64 {
+            let place = json!({"definition":"capacitor","x_nm":index % 8 * 16 * g,"y_nm":index / 8 * 16 * g,"rotation":0,"expected_revision":headless.revision()});
+            headless.apply(PLACE_SYMBOL, &place).unwrap();
+            let at = headless.project().unwrap().symbols().last().unwrap().pins().into_iter().min_by_key(|at| (at.y_nm, at.x_nm)).unwrap();
+            let label = json!({"name":"VCC","style":"local","x_nm":at.x_nm,"y_nm":at.y_nm,"expected_revision":headless.revision()});
+            headless.apply(net_labels::ADD, &label).unwrap();
+        }
+        let labels: Vec<_> = headless.project().unwrap().net_labels().iter().map(|label| label.object_id()).collect();
+        let mut live = Session::default();
+        live.open_snapshot(headless.snapshot().unwrap());
+        let mut editor = TestEditor(live);
+        for (dx, change, nested, total) in [(-4, "split", "into", "into_count"), (4, "joined", "from", "from_count")] {
+            for dry_run in [true, false] {
+                let request = |revision: u64| {
+                    json!({"method":"engine.execute","params":{"command":MOVE_ITEMS,"inspect":false,"params":{
+                        "items":{"net_labels":labels},"dx_nm":dx * g,"dy_nm":0,
+                        "disconnect":true,"dry_run":dry_run,"expected_revision":revision}}})
+                };
+                let headless_request = request(headless.revision());
+                let answer = call_session(&mut headless, "engine.execute", &headless_request["params"]).unwrap();
+                let live_revision = editor.0.revision();
+                let live_answer = call_editor(&mut editor, &request(live_revision)).unwrap();
+                let report = &answer["net_changes"]["connectivity"];
+                assert_eq!(report, &live_answer["net_changes"]["connectivity"]);
+                assert_eq!(answer["net_changes"]["net_ids"]["count"], live_answer["net_changes"]["net_ids"]["count"]);
+                assert_eq!(report["truncated"], true, "{report}");
+                let row = report["changes"].as_array().unwrap().iter().find(|row| row["change"] == change).unwrap();
+                assert_eq!(row[nested].as_array().unwrap().len(), MAX_REPORTED_DETAIL, "{report}");
+                assert!(row[total].as_u64().unwrap() >= pins as u64, "{report}");
+                for reply in [&answer, &live_answer] {
+                    assert!(reply["net_changes"].to_string().len() <= MAX_REPORT_BYTES);
+                }
+            }
+        }
+    }
+
     /// A footprint move whose complete reply, inspection plus `dragged_tracks` and
     /// `courtyard_overlaps`, would not fit the live frame is refused before publication: project,
     /// revision and Undo/Redo stay as they were. The same move fits at exactly its size,

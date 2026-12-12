@@ -1,8 +1,9 @@
 //! Net-change reports and dry runs of schematic moves, on fixtures built with the same
 //! commands a client uses: a VCC label on the free end of a wire to two capacitors' top pins.
-use crate::{CONNECT_PINS, DRAW_WIRE, MOVE_ITEMS, PLACE_SYMBOL, Project, ROTATE_SYMBOL, Session, net_labels, schematic::Point};
+use crate::{CONNECT_PINS, DRAW_WIRE, MOVE_ITEMS, PLACE_SYMBOL, Project, ROTATE_SYMBOL, Session, net_labels, nets::State, schematic::Point};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use uuid::Uuid;
 
 const G: i64 = crate::schematic::GRID_NM;
 
@@ -61,7 +62,96 @@ fn id_changes(report: &Value) -> Vec<(Value, Value)> {
 
 /// The active persistent ID of the net named `name`.
 fn net_id(project: &Project, name: &str) -> String {
-    super::names(project).into_iter().find(|(_, net)| net == name).map(|(id, _)| id.to_string()).unwrap_or_else(|| panic!("no net {name}"))
+    let all = project.net_registry.records.iter().map(|record| record.id).collect();
+    super::names(project, &all).into_iter().find(|(_, net)| net == name).map(|(id, _)| id.to_string()).unwrap_or_else(|| panic!("no net {name}"))
+}
+
+/// `count` capacitors in rows of eight, each with a local VCC label on its top pin and nothing
+/// wired, so one net joins them by name. Returns the session and the label IDs.
+fn labelled_pins(count: usize) -> (Session, Vec<String>) {
+    let mut s = Session::default();
+    s.execute("project.new", &json!({"name":"Dense net changes"})).unwrap();
+    for index in 0..count as i64 {
+        run(&mut s, PLACE_SYMBOL, json!({"definition":"capacitor","x_nm":index % 8 * 16 * G,"y_nm":index / 8 * 16 * G,"rotation":0}));
+        let symbol = s.project().unwrap().symbols().last().unwrap().id();
+        let at = pins(s.project().unwrap(), &symbol)[0].1;
+        run(&mut s, net_labels::ADD, json!({"name":"VCC","style":"local","x_nm":at.x_nm,"y_nm":at.y_nm}));
+    }
+    let labels = s.project().unwrap().net_labels().iter().map(|label| label.object_id()).collect();
+    (s, labels)
+}
+
+/// One edit that splits a net into more branches than a row carries, and the one that joins
+/// them again, each report a single row with the first names, their total and the truncation
+/// flag. The dry runs agree with the edits.
+#[test]
+fn a_dense_split_and_join_name_a_bounded_prefix_and_count_the_rest() {
+    let pins = super::MAX_REPORTED_DETAIL + 4;
+    let (mut s, labels) = labelled_pins(pins);
+    for (dx, change, nested, total) in [(-4, "split", "into", "into_count"), (4, "joined", "from", "from_count")] {
+        let mut params = json!({"items":{"net_labels":labels},"dx_nm":dx * G,"dy_nm":0,"disconnect":true,"dry_run":true});
+        let planned = run(&mut s, MOVE_ITEMS, params.clone());
+        params["dry_run"] = json!(false);
+        params["expected_revision"] = json!(s.revision());
+        let moved = s.execute_without_inspection(MOVE_ITEMS, &params).unwrap();
+        let report = &moved["net_changes"]["connectivity"];
+        assert_eq!(report, &planned["net_changes"]["connectivity"]);
+        assert_eq!(report["truncated"], true, "{report}");
+        let rows = report["changes"].as_array().unwrap();
+        assert_eq!(report["count"], rows.len(), "{report}");
+        let row = rows.iter().find(|row| row["change"] == change).unwrap_or_else(|| panic!("{report}"));
+        assert_eq!(row["net"], "VCC", "{report}");
+        assert_eq!(row[nested].as_array().unwrap().len(), super::MAX_REPORTED_DETAIL, "{report}");
+        assert!(row[total].as_u64().unwrap() >= pins as u64, "{report}");
+        assert!(moved["net_changes"].to_string().len() <= super::MAX_REPORT_BYTES);
+    }
+}
+
+/// An identity with far more candidate branches than a row carries reports the first of them,
+/// the total and the truncation flag.
+#[test]
+fn an_ambiguous_identity_lists_a_bounded_prefix_of_its_branches() {
+    let (s, _) = labelled_supply();
+    let before = s.project().unwrap();
+    let vcc: Uuid = net_id(before, "VCC").parse().unwrap();
+    let branches: Vec<_> = (1..=5_000).map(Uuid::from_u128).collect();
+    let mut records = (*before.net_registry.records).clone();
+    let record = records.iter_mut().find(|record| record.id == vcc).unwrap();
+    let snapshot = crate::board::update::SourceCapture { capture_id: vcc, content_digest: "0".repeat(64) };
+    record.state = State::Ambiguous { snapshot, branches: branches.clone() };
+    let mut after = before.clone();
+    after.net_registry = Arc::new(crate::nets::Registry { records: Arc::new(records), pairs: before.net_registry.pairs.clone() });
+
+    let report = super::report(before, &after, None);
+    let ids = &report["net_ids"];
+    assert_eq!((&ids["count"], &ids["truncated"]), (&json!(1), &json!(true)), "{ids}");
+    let row = &ids["changes"][0];
+    assert_eq!((&row["change"], &row["name"], &row["branches_count"]), (&json!("ambiguous"), &json!("VCC"), &json!(5_000)), "{row}");
+    assert_eq!(row["branches"], json!(branches[..super::MAX_REPORTED_DETAIL]), "{row}");
+}
+
+/// Rows that each stay within the nested limit still share the byte budget: the list stops at
+/// a prefix, reads no entry it cannot carry, and counts every row.
+#[test]
+fn a_list_of_wide_rows_stays_within_its_bytes() {
+    let mut list = super::ReportList::new(super::MAX_REPORT_BYTES / 2);
+    let name = "\"".repeat(200);
+    let read = std::cell::Cell::new(0);
+    for _ in 0..300 {
+        let entries = (0..1_000).map(|_| {
+            read.set(read.get() + 1);
+            json!(name)
+        });
+        list.push_with("from", "from_count", 1_000, entries, || json!({"change": "joined", "net": name}));
+    }
+    let report = list.into_value();
+    assert_eq!((&report["count"], &report["truncated"]), (&json!(300), &json!(true)));
+    assert!(report.to_string().len() <= super::MAX_REPORT_BYTES / 2 + super::ENVELOPE_BYTES);
+    let rows = report["changes"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() < super::MAX_REPORTED_NET_CHANGES, "{}", rows.len());
+    assert!(rows.iter().all(|row| row["from_count"] == 1_000));
+    let carried: usize = rows.iter().map(|row| row["from"].as_array().unwrap().len()).sum();
+    assert!(read.get() <= carried + rows.len(), "read {} entries for {carried}", read.get());
 }
 
 /// Moving the label off the wire end with `disconnect` splits VCC and gives the capacitors'
