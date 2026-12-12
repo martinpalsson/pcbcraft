@@ -249,3 +249,108 @@ fn saved_mask_rule_round_trips_and_unset_keeps_bytes() {
         assert!(decode_documents(&documents).is_err(), "{mask}");
     }
 }
+
+/// A round opening on the front face.
+fn disk(owner: usize, x_nm: i64, y_nm: i64, radius: f64) -> silkscreen::Shape {
+    let at = Point { x_nm, y_nm };
+    opening(owner, Contour::capsule(at, at, radius))
+}
+
+/// One opening contour named after its owner.
+fn opening(owner: usize, contour: Contour) -> silkscreen::Shape {
+    silkscreen::Shape { item: std::sync::Arc::from(format!("opening-{owner}")), owner, contour }
+}
+
+/// A sliver pass over front openings of a board without vias.
+fn sliver_check(s: &Session, front: Vec<silkscreen::Shape>, limit_nm: i64) -> mask::SliverCheck {
+    let openings = silkscreen::Openings { faces: [front, Vec::new()], incomplete: Vec::new() };
+    mask::SliverCheck::new(view(s), openings, &crate::board::rules::SolderMask { min_mask_sliver_nm: Some(limit_nm) })
+}
+
+/// Finish a pass in steps of `budget` and return its listed findings in canonical order.
+fn finish(mut check: mask::SliverCheck, budget: usize) -> Vec<Violation> {
+    let mut found = Findings::new(Page::default());
+    while !check.step(budget, &mut found) {}
+    found.listed.into_values().collect()
+}
+
+/// Openings with curved or cut boundaries are probed and marked in the measured strip, not at
+/// their anchor: a third opening over the anchor hides nothing, and one over the strip does.
+#[test]
+fn strips_beside_analytic_openings_are_probed_between_the_measured_boundaries() {
+    use crate::board::arc::{ArcTrack, Direction};
+    let s = two_layers();
+    let at = |x_nm, y_nm| Point { x_nm, y_nm };
+    let land = pcbcraft_geometry::planar::Regions::chamfered_rectangle([4 * MM, 2 * MM], 0, 250_000, [true; 4]).unwrap();
+    let chamfered = Contour::from_regions(std::sync::Arc::new(land.place_profile([10 * MM, 10 * MM]).unwrap()), at(10 * MM, 10 * MM));
+    let sweep = Contour::circular(&ArcTrack {
+        id: Uuid::from_u128(1),
+        layer: Uuid::from_u128(2),
+        center: at(10 * MM, 10 * MM),
+        start: at(13 * MM, 10 * MM),
+        end: at(10 * MM, 13 * MM),
+        width_nm: 200_000,
+        direction: Direction::Clockwise,
+    })
+    .unwrap();
+    // The neighbour leaves a 0.05 mm strip; the cover sits on the contour's anchor.
+    let anchor = sweep.arc_geometry().unwrap().midpoint();
+    for (contour, neighbour_x, strip_x, cover) in [(chamfered, 12_350_000, 12_025_000, at(10 * MM, 10 * MM)), (sweep, 13_450_000, 13_125_000, anchor)]
+    {
+        let front = |cover: Option<Point>| {
+            let mut front = vec![opening(1, contour.clone()), disk(2, neighbour_x, 10 * MM, 300_000.)];
+            front.extend(cover.map(|at| disk(3, at.x_nm, at.y_nm, 300_000.)));
+            front
+        };
+        for cover in [None, Some(cover)] {
+            let found = finish(sliver_check(&s, front(cover), 100_000), 1);
+            assert_eq!(found.len(), 1, "{cover:?}: {found:?}");
+            assert_eq!(found[0].kind, Kind::MaskSliver);
+            assert_eq!(found[0].at, at(strip_x, 10 * MM));
+            assert_eq!(found[0].items, ["opening-1", "opening-2"]);
+            assert_eq!(found[0].message, "Front solder mask sliver 0.050 mm is below the 0.100 mm rule");
+        }
+        assert!(finish(sliver_check(&s, front(Some(at(strip_x, 10 * MM))), 100_000), 1).is_empty(), "the strip itself is open");
+    }
+}
+
+/// Reporting spends the same budget as measuring: one unit never pushes more than one
+/// finding, only one object's results are held at a time, and every budget gives the same
+/// findings.
+#[test]
+fn sliver_reporting_is_bounded_per_step_and_holds_one_object() {
+    let s = two_layers();
+    let grid = || (0..36).map(|index| disk(index + 1, (index as i64 % 6) * MM, (index as i64 / 6) * MM, 300_000.)).collect::<Vec<_>>();
+    let mut check = sliver_check(&s, grid(), 50 * MM);
+    let mut found = Findings::new(Page::default());
+    let (mut steps, mut held) = (0, 0);
+    loop {
+        let before = found.total;
+        let done = check.step(1, &mut found);
+        assert!(found.total - before <= 1, "one unit reports at most one finding");
+        held = held.max(check.held());
+        if done {
+            break;
+        }
+        steps += 1;
+        assert!(steps < 100_000);
+    }
+    // 630 pairs, less the 144 whose middle falls on another opening of the grid.
+    assert_eq!(found.total, 486);
+    assert!(held <= 35, "held {held} results");
+    assert_eq!(check.held(), 0);
+    let stepped: Vec<_> = found.listed.into_values().collect();
+    for budget in [7, 4096] {
+        assert_eq!(json!(finish(sliver_check(&s, grid(), 50 * MM), budget)), json!(stepped), "budget={budget}");
+    }
+}
+
+/// A gap of less than one nanometre is below the board's resolution and counts as touching;
+/// a whole nanometre is a strip.
+#[test]
+fn gaps_below_one_nanometre_count_as_touching() {
+    let s = two_layers();
+    let pair = |distance| vec![disk(1, 0, 0, 300_000.), disk(2, distance, 0, 300_000.5)];
+    assert!(finish(sliver_check(&s, pair(600_001), 100_000), 1).is_empty());
+    assert_eq!(finish(sliver_check(&s, pair(600_002), 100_000), 1).len(), 1);
+}

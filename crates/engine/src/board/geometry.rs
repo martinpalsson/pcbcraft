@@ -803,6 +803,32 @@ impl Contour {
         Point { x_nm: ((ax + bx) / 2. + dx * shift).round() as i64, y_nm: ((ay + by) / 2. + dy * shift).round() as i64 }
     }
 
+    /// The point halfway between the closest boundary points of two separated contours, rounded
+    /// to whole nanometres. Unlike [`Self::gap_midpoint`], circular sweeps and resolved
+    /// material use their measured boundaries instead of an anchor, so the point lies in the
+    /// gap. `None` when such contours touch, or when their closest points cannot be measured.
+    pub(super) fn nearest_boundary_midpoint(&self, other: &Self) -> Option<Point> {
+        let straight = |contour: &Self| contour.arc.is_none() && contour.regions.is_none();
+        if straight(self) && straight(other) {
+            return Some(self.gap_midpoint(other));
+        }
+        let (first, second) = (self.material().ok()?, other.material().ok()?);
+        let [a, b] = first.nearest_boundary_points_nm(&second).ok()??;
+        Some(Point { x_nm: a[0].midpoint(b[0]).round() as i64, y_nm: a[1].midpoint(b[1]).round() as i64 })
+    }
+
+    /// The planar material of any contour in board nanometres, borrowed when already resolved.
+    fn material(&self) -> pcbcraft_geometry::Result<std::borrow::Cow<'_, Regions>> {
+        use std::borrow::Cow;
+        if let Some(regions) = self.resolved_regions() {
+            return Ok(Cow::Borrowed(regions));
+        }
+        if let Some(arc) = self.arc_geometry() {
+            return arc.stroke_regions(0.).map(Cow::Owned);
+        }
+        self.planar_region(|p| [p.x_nm, p.y_nm], 0).map(Cow::Owned)
+    }
+
     /// The nearest pair of core points, in caller order. A core point inside the other core is
     /// shared; otherwise the closest witnesses of every pair of core edges decide.
     fn nearest_core_pair(&self, other: &Self) -> Witness {

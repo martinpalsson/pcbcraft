@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 /// One plotted mask opening contour. `item` names the object for findings; `owner` is unique
 /// per opening-producing object (one pad, slot, mask graphic or drawing), so contours of one
-/// object can be told apart from those of another object with the same name.
+/// object can be told apart from those of another object with the same name. All contours of one
+/// owner are captured together, so they are consecutive on each face.
 pub(super) struct Shape {
     pub(super) item: Arc<str>,
     pub(super) owner: usize,

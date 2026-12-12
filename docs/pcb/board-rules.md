@@ -71,8 +71,10 @@ the least, and remove a narrower dam, which joins the openings and invites solde
   face open. Silkscreen clearance checks legend against the same pad, artwork and slot
   openings.
 - Front and back are checked separately; an opening is never paired with one on the other face.
-- Openings that overlap or touch are already one opening and leave no strip. A gap whose
-  middle another opening covers is open there and is not reported either. The strips
+- Openings that overlap or touch are already one opening and leave no strip; a gap of less
+  than one nanometre counts as touching. A gap whose middle, halfway between the closest
+  points of the two openings, is covered by another opening is open there and is not
+  reported either. The strips
   between the contours of one object, such as the strokes of one mask drawing, are not compared.
 - Each finding names both objects (pads as `footprint-N:pad`, mechanical slots as
   `footprint-N:slot:index`, vias and drawings by UUID, footprint mask artwork by the
