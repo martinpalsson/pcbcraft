@@ -102,7 +102,12 @@ fn footprint_arrays_and_layered_artwork_roundtrip() {
             &mut s,
             Action::Insert {
                 primitive: Primitive::Artwork {
-                    artwork: footprint::Artwork { purpose, graphic: Graphic { geometry, stroke_nm: 150_000, fill: Fill::None } },
+                    artwork: footprint::Artwork {
+                        purpose,
+                        graphic: Graphic { geometry, stroke_nm: 150_000, fill: Fill::None },
+                        height_min_nm: None,
+                        height_max_nm: None,
+                    },
                 },
             },
         );
@@ -208,6 +213,8 @@ fn draft_footprint_resolves_a_draft_without_pads() {
         width_nm: 1_600_000,
         height_nm: 800_000,
         rotation: 0,
+        height_min_nm: None,
+        height_max_nm: None,
     };
     apply(&mut editor, Action::Insert { primitive: Primitive::Outline { graphic: body } });
     let item = editor.snapshot();
@@ -220,7 +227,7 @@ fn draft_footprint_resolves_a_draft_without_pads() {
 
 /// The Footprint Editor sets, changes and resets assembly label settings in one metadata edit
 /// each. Omission preserves them, an empty record means the defaults, and the settings are an
-/// optional record: neither the editor format nor the native format 21 changes.
+/// optional record: neither the editor format nor the native format 22 changes.
 #[test]
 fn metadata_sets_changes_and_resets_assembly_label_settings() {
     let mut editor = Session::new(Item::new(Kind::Footprint).unwrap(), false).unwrap();
@@ -234,7 +241,7 @@ fn metadata_sets_changes_and_resets_assembly_label_settings() {
         let action: Action = serde_json::from_value(action).map_err(|error| error.to_string())?;
         editor.execute(editor.revision(), action)
     };
-    assert_eq!(editor.snapshot().export_native().unwrap()["format"], "pcbcraft-footprint/21", "a new footprint uses format 21");
+    assert_eq!(editor.snapshot().export_native().unwrap()["format"], "pcbcraft-footprint/22", "a new footprint uses format 22");
     edit(&mut editor, Some(json!({"rotation":90}))).unwrap();
     let added = editor.snapshot();
     assert_eq!(added.format, FORMAT);
@@ -268,7 +275,7 @@ fn metadata_sets_changes_and_resets_assembly_label_settings() {
     edit(&mut editor, Some(Value::Null)).unwrap();
     assert_eq!(editor.snapshot().format, FORMAT);
     let native = editor.snapshot().export_native().unwrap();
-    assert_eq!(native["format"], "pcbcraft-footprint/21");
+    assert_eq!(native["format"], "pcbcraft-footprint/22");
     assert!(native.get("assembly_label").is_none());
     let saved = String::from_utf8(editor.snapshot().encode().unwrap()).unwrap();
     assert!(!saved.contains("assembly_label"), "a reset leaves no field behind");
@@ -283,16 +290,16 @@ fn metadata_sets_changes_and_resets_assembly_label_settings() {
     assert!(edit(&mut symbol, Some(json!({"rotation":90}))).is_err());
 }
 
-/// The Footprint Editor fills a closed silkscreen shape: the draft moves to item format 14 and
+/// The Footprint Editor fills a closed silkscreen shape: the draft moves to item format 16 and
 /// exports footprint format 23, and clearing the fill returns both to their earlier formats.
 /// Fill on another layer is refused with its reason and leaves the document unchanged.
 #[test]
 fn footprint_editor_fills_closed_silkscreen_artwork() {
     let mut editor = Session::new(Item::new(Kind::Footprint).unwrap(), false).unwrap();
     let triangle = |purpose, fill| Primitive::Artwork {
-        artwork: footprint::Artwork {
+        artwork: footprint::Artwork::new(
             purpose,
-            graphic: Graphic {
+            Graphic {
                 geometry: Geometry::Polyline {
                     points: vec![p(-1_700_000, -1_500_000), p(-1_100_000, -1_500_000), p(-1_700_000, -900_000)],
                     closed: true,
@@ -300,7 +307,7 @@ fn footprint_editor_fills_closed_silkscreen_artwork() {
                 stroke_nm: 120_000,
                 fill,
             },
-        },
+        ),
     };
     let before = editor.snapshot().format.clone();
     apply(&mut editor, Action::Insert { primitive: triangle(footprint::GraphicPurpose::Silkscreen, Fill::Solid) });

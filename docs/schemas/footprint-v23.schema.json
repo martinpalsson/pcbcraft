@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcbcraft:schema:footprint:23",
   "title": "PCBcraft canonical published footprint definition, format 23",
-  "description": "Format 21 plus solid fill on closed silkscreen artwork: a rectangle, circle or closed polyline. This format requires at least one such fill, so a definition without one is written in format 21. The engine also checks that each filled outline lies within the footprint bounds and does not cross itself.",
+  "description": "Format 22 plus solid fill on closed silkscreen artwork: a rectangle, circle or closed polyline. This format requires at least one such fill, so a definition without one is written in format 22. The engine also checks that each filled outline lies within the footprint bounds and does not cross itself.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -30,28 +30,28 @@
       "const": "pcbcraft-footprint/23"
     },
     "library": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/library"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/library"
     },
     "id": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/id"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/id"
     },
     "revision": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/revision"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/revision"
     },
     "name": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/name"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/name"
     },
     "license": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/license"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/license"
     },
     "source": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/source"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/source"
     },
     "non_plated_holes": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/non_plated_holes"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/non_plated_holes"
     },
     "graphics": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/graphics"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/graphics"
     },
     "artwork": {
       "type": "array",
@@ -60,7 +60,7 @@
       "items": {
         "anyOf": [
           {
-            "$ref": "urn:pcbcraft:schema:footprint:1#/$defs/artwork"
+            "$ref": "urn:pcbcraft:schema:footprint:22#/$defs/artwork"
           },
           {
             "$ref": "#/$defs/filled_silkscreen_artwork"
@@ -70,64 +70,67 @@
       "contains": {
         "$ref": "#/$defs/filled_silkscreen_artwork"
       },
-      "description": "Format 1 artwork, where at least one item is a solid-filled closed silkscreen shape. Fill is refused on every other purpose and on open shapes."
+      "description": "Format 22 artwork, where at least one item is a solid-filled closed silkscreen shape. Fill is refused on every other purpose and on open shapes."
     },
     "silkscreen": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/silkscreen"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/silkscreen"
     },
     "reference": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/reference"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/reference"
     },
     "reference_offset": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/reference_offset"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/reference_offset"
     },
     "orientation": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/orientation"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/orientation"
     },
     "pads": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/pads"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/pads"
     },
     "user_layers": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/user_layers"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/user_layers"
     },
     "layer_artwork": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/layer_artwork"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/layer_artwork"
     },
     "outline_cutouts": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/outline_cutouts"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/outline_cutouts"
     },
     "outline_segments": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/outline_segments"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/outline_segments"
     },
     "mechanical_slots": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/mechanical_slots"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/mechanical_slots"
     },
     "fields": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/fields"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/fields"
     },
     "process": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/process"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/process"
     },
     "assets": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/assets"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/assets"
     },
     "imported_body_models": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/imported_body_models"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/imported_body_models"
     },
     "reference_images": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/reference_images"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/reference_images"
     },
     "net_ties": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/net_ties"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/net_ties"
     },
     "jumper_groups": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/jumper_groups"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/jumper_groups"
     },
     "rule_areas": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/rule_areas"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/rule_areas"
     },
     "assembly_label": {
-      "$ref": "urn:pcbcraft:schema:footprint:21#/properties/assembly_label"
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/assembly_label"
+    },
+    "courtyard_required": {
+      "$ref": "urn:pcbcraft:schema:footprint:22#/properties/courtyard_required"
     }
   },
   "$defs": {
