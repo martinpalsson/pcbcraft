@@ -188,7 +188,8 @@ type PathEdge = (usize, usize, usize);
 /// `not_connected`, unless a zone touches the copper on both sides, which is
 /// `ambiguous` because a pour may join them. Zone contact comes from
 /// [`Topology::zone_touched`]: the current fill, or zone outlines while no fill is
-/// current, so the status does not wait on a refill.
+/// current. Outlines err towards `ambiguous`, so a refill can make such a path
+/// `measured`.
 /// Model refusals from the topology are `unsupported`. Pads off the net are a
 /// `NotFound` error.
 fn path_report(topology: &mut Topology, from: &str, to: &str, layers: &[(Uuid, String)]) -> Result<Value, CommandError> {

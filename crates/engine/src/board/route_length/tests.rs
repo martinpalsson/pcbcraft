@@ -552,7 +552,8 @@ fn bottom_middle(session: &Session, from: &Value, to: &Value) -> Point {
 }
 
 /// The path report before any fill, after a refill and after Remove pours. Each later
-/// report must equal the first: the status does not wait on, or change with, the fill.
+/// report must equal the first, so use it only where the fill leaves no gap at the path (see
+/// `outline_flags_a_path_the_completed_fill_leaves_clear` for one that does).
 fn path_across_fill_states(session: &mut Session, from: &Value, to: &Value, target: &Value) -> Value {
     let board = view(session).target.board;
     assert!(view(session).filled_zones().is_none(), "the zone starts unpoured");
