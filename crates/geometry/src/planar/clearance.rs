@@ -1,6 +1,6 @@
 //! Closest material distance for regions bounded by lines and circular arcs.
 
-use super::{Region2, Regions, Vec2, guard, invalid};
+use super::{Region2, Regions, Vec2, guard, invalid, nm};
 use crate::{ErrorCode, GeometryError, Result};
 use pcbcraft_units::{MAX_LENGTH_NM, NM_PER_MM};
 use solidcore_record::Seg2;
@@ -52,6 +52,31 @@ impl Regions {
                 return Ok(Some(0.0));
             }
             Ok(Some(gap * NM_PER_MM as f64))
+        })
+    }
+
+    /// Return the closest pair of boundary points of two separated material sets, on `self`
+    /// and then on `other`, in unrounded board nanometres. Their distance is the one
+    /// [`Self::material_gap_nm`] reports. Material that touches or overlaps, or an empty set,
+    /// has no such pair and returns `None`. Of several equally close pairs the first in
+    /// boundary order is returned. Refused on the same terms as the gap query.
+    pub fn nearest_boundary_points_nm(&self, other: &Self) -> Result<Option<[[f64; 2]; 2]>> {
+        if !self.material_gap_nm(other)?.is_some_and(|gap| gap > 0.0) {
+            return Ok(None);
+        }
+        guard("planar nearest boundary points", || {
+            let mut best: Option<(f64, [Vec2; 2])> = None;
+            for &left in self.boundary_edges()? {
+                for &right in other.boundary_edges()? {
+                    for pair in nearest_candidates(left, right) {
+                        let gap = norm(pair[1] - pair[0]);
+                        if best.is_none_or(|(known, _)| gap < known) {
+                            best = Some((gap, pair));
+                        }
+                    }
+                }
+            }
+            Ok(best.map(|(_, pair)| pair.map(nm)))
         })
     }
 
@@ -129,6 +154,103 @@ impl Regions {
             }))
         })
     }
+
+    /// Return the closed circular arc's closest separation from material in nanometres.
+    /// Contact and overlap return zero, and empty material returns `None`.
+    pub fn arc_gap_nm(&self, center_nm: [f64; 2], radius_nm: f64, start: f64, sweep: f64) -> Result<Option<f64>> {
+        let center = fractional_point_mm(center_nm)?;
+        if !radius_nm.is_finite() || radius_nm <= 0.0 || !start.is_finite() || !sweep.is_finite() || sweep == 0.0 {
+            return Err(invalid("arc gap needs a finite positive radius and nonzero sweep"));
+        }
+        if self.is_empty() {
+            return Ok(None);
+        }
+        guard("planar material arc gap", || {
+            let edges = self.boundary_edges()?;
+            let arc = Arc { center, radius: radius_nm / NM_PER_MM as f64, start, sweep };
+            let query = BoundaryEdge::Arc(arc);
+            let tolerance = roundoff(edges, &[query]);
+            let gap = edges.iter().map(|&edge| edge_gap(query, edge, tolerance)).fold(f64::INFINITY, f64::min);
+            Ok(Some(if gap <= tolerance || strictly_contains(self, arc.at(arc.start)) { 0.0 } else { gap * NM_PER_MM as f64 }))
+        })
+    }
+
+    /// Whether the open circular arc meets the strict interior of this material.
+    pub fn arc_penetrates(&self, center_nm: [f64; 2], radius_nm: f64, start: f64, sweep: f64) -> Result<bool> {
+        let center = fractional_point_mm(center_nm)?;
+        if !radius_nm.is_finite() || radius_nm <= 0.0 || !start.is_finite() || !sweep.is_finite() {
+            return Err(invalid("arc penetration needs a finite positive radius and angle"));
+        }
+        if sweep == 0.0 || self.is_empty() {
+            return Ok(false);
+        }
+        guard("planar material arc penetration", || {
+            let edges = self.boundary_edges()?;
+            let arc = Arc { center, radius: radius_nm / NM_PER_MM as f64, start, sweep };
+            let span = sweep.abs();
+            let sign = sweep.signum();
+            let mut cuts = vec![0.0, span];
+            let mut push_radial = |radial: Vec2| {
+                let angle = radial.y.atan2(radial.x);
+                let delta = ((angle - start) * sign).rem_euclid(TAU);
+                if delta > 0.0 && delta < span {
+                    cuts.push(delta);
+                }
+            };
+            for &edge in edges {
+                match edge {
+                    BoundaryEdge::Line(a, b) => {
+                        let along = b - a;
+                        let length = norm(along);
+                        if length == 0.0 {
+                            continue;
+                        }
+                        let unit = along / length;
+                        let offset = arc.center - a;
+                        for t in line_arc_contacts(unit, dot(offset, unit), cross(unit, offset), arc, 0.0).into_iter().flatten() {
+                            if (0.0..=length).contains(&t) {
+                                push_radial(a + unit * t - arc.center);
+                            }
+                        }
+                    }
+                    BoundaryEdge::Arc(other) => {
+                        let offset = other.center - arc.center;
+                        let center_gap = norm(offset);
+                        if center_gap == 0.0 {
+                            for endpoint in [other.at(other.start), other.at(other.start + other.sweep)] {
+                                let radial = endpoint - arc.center;
+                                if arc.accepts(radial) {
+                                    push_radial(radial);
+                                }
+                            }
+                            continue;
+                        }
+                        let sum = arc.radius + other.radius;
+                        let difference = (arc.radius - other.radius).abs();
+                        if (difference..=sum).contains(&center_gap) {
+                            let unit = offset / center_gap;
+                            let along = (center_gap + (arc.radius - other.radius) * sum / center_gap) * 0.5;
+                            let height = ((arc.radius - along.abs()).max(0.0) * (arc.radius + along.abs())).sqrt();
+                            for side in [-1.0, 1.0] {
+                                let from_a = unit * along + perpendicular(unit) * (height * side);
+                                if arc.accepts(from_a) && other.accepts(from_a - offset) {
+                                    push_radial(from_a);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cuts.sort_unstable_by(f64::total_cmp);
+            Ok(cuts.windows(2).any(|pair| {
+                if pair[1] - pair[0] <= 1e-12 {
+                    return false;
+                }
+                let angle = start + sign * pair[0].midpoint(pair[1]);
+                strictly_contains(self, arc.at(angle))
+            }))
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +308,50 @@ impl BoundaryEdge {
             }
         }
     }
+
+    /// The point of this closed edge nearest to `point`. A point at an arc's centre is equally
+    /// far from all of it and takes the arc's start.
+    fn nearest(self, point: Vec2) -> Vec2 {
+        let [a, b] = self.endpoints();
+        match self {
+            Self::Line(_, _) => {
+                let along = b - a;
+                let length_sq = dot(along, along);
+                if length_sq == 0.0 { a } else { a + along * (dot(point - a, along) / length_sq).clamp(0.0, 1.0) }
+            }
+            Self::Arc(arc) => {
+                let radial = point - arc.center;
+                let distance = norm(radial);
+                if distance > 0.0 && arc.accepts(radial) {
+                    arc.center + radial * (arc.radius / distance)
+                } else if norm(point - a) <= norm(point - b) {
+                    a
+                } else {
+                    b
+                }
+            }
+        }
+    }
+
+    /// The point whose projection gives this edge's interior candidate: an arc's centre, or a
+    /// line's start, which only repeats an endpoint candidate.
+    fn pivot(self) -> Vec2 {
+        match self {
+            Self::Line(a, _) => a,
+            Self::Arc(arc) => arc.center,
+        }
+    }
+}
+
+/// Pairs of points on two edges that include their closest pair when the edges do not meet.
+/// That pair has an endpoint of one edge, or lies on the normal from a line to an arc's
+/// centre, or lies on the line through two arc centres. Every pair returned is on both edges,
+/// so the shortest one is never shorter than the true distance.
+fn nearest_candidates(left: BoundaryEdge, right: BoundaryEdge) -> [[Vec2; 2]; 6] {
+    let from_left = |point: Vec2| [point, right.nearest(point)];
+    let from_right = |point: Vec2| [left.nearest(point), point];
+    let ([a, b], [c, d]) = (left.endpoints(), right.endpoints());
+    [from_left(a), from_left(b), from_right(c), from_right(d), from_left(left.nearest(right.pivot())), from_right(right.nearest(left.pivot()))]
 }
 
 /// Convert one derived region set's loops to distance-query boundary edges. Callers go
