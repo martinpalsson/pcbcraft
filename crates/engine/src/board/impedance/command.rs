@@ -339,6 +339,9 @@ fn figures(estimate: Estimate) -> Value {
     json!({"z0_ohms": estimate.z0_ohms, "effective_dk": estimate.effective_dk, "delay_ps_per_mm": estimate.delay_ps_per_mm()})
 }
 
+/// Why a band is undecided when the section, or an inner-layer trace, is `unsupported`.
+const OUT_OF_SCOPE: &str = "no estimate: the section is outside the method's scope";
+
 /// Name a band decision in the report vocabulary.
 fn decision_name(decision: BandDecision) -> &'static str {
     match decision {
@@ -362,7 +365,8 @@ impl Session {
 /// or giving only one of `side` and `width_nm`, is refused. A board without a setup is
 /// unavailable and an unknown track is not found. Every other problem is a report status:
 /// `unsupported` for an inner layer or a section outside the method's scope, `missing_input`
-/// for an unknown stackup value, each with reasons and without an impedance.
+/// for an unknown stackup value, each with reasons and without an impedance. With a `target`,
+/// each of these statuses carries a `band` whose decision is null with a reason.
 ///
 /// # Errors
 /// `InvalidParams`, `NotFound` or `Unavailable` as above; the board is never changed.
@@ -407,11 +411,13 @@ pub(crate) fn estimate_impedance(project: &Project, params: &Value) -> Result<Va
         "copper_layer": layer,
         "width_nm": {"value": width_nm, "source": width_source},
     });
+    let undecided = |reason: &str| target.map(|_| json!({"target": params["target"], "decision": null, "reason": reason}));
     let side = setup.layers().iter().find(|record| record.id == layer && record.purpose == LayerPurpose::Copper).and_then(|record| record.side);
     let Some(side) = side else {
         report["status"] = json!("unsupported");
         report["reasons"] = json!(["the trace is on an inner copper layer; stripline is outside this method"]);
         report["method"] = method(None);
+        report["band"] = json!(undecided(OUT_OF_SCOPE));
         return Ok(report);
     };
     let outer = outer(setup, side)?;
@@ -454,7 +460,6 @@ pub(crate) fn estimate_impedance(project: &Project, params: &Value) -> Result<Va
     report["error_bound_millionths"] = json!(error_bound);
 
     let missing: Vec<String> = [height.missing, copper.missing, dk_missing, cover.as_ref().err().cloned()].into_iter().flatten().collect();
-    let undecided = |reason: &str| target.map(|_| json!({"target": params["target"], "decision": null, "reason": reason}));
     let (Some(height_nm), Some(copper_thickness_nm), Some(substrate_dk_millionths), Ok(cover)) = (height.value, copper.value, dk, cover) else {
         report["status"] = json!("missing_input");
         report["reasons"] = json!(missing);
@@ -467,7 +472,7 @@ pub(crate) fn estimate_impedance(project: &Project, params: &Value) -> Result<Va
         Err(reasons) => {
             report["status"] = json!("unsupported");
             report["reasons"] = json!(reasons);
-            report["band"] = json!(undecided("no estimate: the section is outside the method's scope"));
+            report["band"] = json!(undecided(OUT_OF_SCOPE));
             return Ok(report);
         }
     };

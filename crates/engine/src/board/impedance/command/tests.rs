@@ -189,6 +189,7 @@ fn reports_missing_inputs_and_unsupported_sections() {
     let report = estimate(&mut s, json!({"track":id})).unwrap();
     assert_eq!(report["status"], "unsupported");
     assert!(report["reasons"][0].as_str().unwrap().contains("stripline"));
+    assert_eq!(report["band"], Value::Null, "no target, no band");
 
     let narrow = estimate(
         &mut s,
@@ -199,6 +200,29 @@ fn reports_missing_inputs_and_unsupported_sections() {
     assert!(narrow["reasons"][0].as_str().unwrap().starts_with("w/h = 0.750"), "{}", narrow["reasons"]);
     assert!(narrow.get("estimate").is_none());
     assert_eq!(narrow["band"]["decision"], Value::Null);
+}
+
+/// A target on an inner-layer track gets the same undecided band as any other unsupported
+/// section, with or without an error bound: the target echoed, a null decision and a reason,
+/// and still no impedance.
+#[test]
+fn inner_layer_target_gets_the_undecided_band() {
+    let mut s = fixture();
+    let inner = copper(&s)[1];
+    let id = track(&mut s, inner, 200_000);
+    let target = json!({"min_milliohm":45_000,"max_milliohm":55_000});
+    let narrow = estimate(&mut s, json!({"side":"front","width_nm":150_000,"target":target})).unwrap();
+    assert_eq!(narrow["status"], "unsupported");
+    for params in [json!({"track":id,"target":target}), json!({"track":id,"target":target,"error_bound_millionths":20_000})] {
+        let report = estimate(&mut s, params).unwrap();
+        assert_eq!(report["status"], "unsupported");
+        assert!(report["reasons"][0].as_str().unwrap().contains("stripline"), "{}", report["reasons"]);
+        assert!(report.get("estimate").is_none());
+        assert_eq!(report["band"]["target"], target);
+        assert_eq!(report["band"]["decision"], Value::Null);
+        assert!(report["band"]["reason"].as_str().is_some_and(|reason| !reason.is_empty()), "{}", report["band"]);
+        assert_eq!(report["band"], narrow["band"], "the same shape as other unsupported sections");
+    }
 }
 
 /// Malformed requests are refused before any estimate.

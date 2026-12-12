@@ -93,7 +93,8 @@ impedance:
 | Substrate Dk | 3.5 to 4.8 |
 | Cover Dk | 3.0 to 4.2 |
 
-A trace on an inner layer is `unsupported` because it is stripline.
+A trace on an inner layer is `unsupported` because it is stripline. With a
+`target` it still reports the undecided `band` described below.
 
 Over the 324 grid points in this box, the largest deviation from the FEM
 reference was +2.0% with a cover and 0.14% without one. These figures come from
