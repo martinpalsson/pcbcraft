@@ -87,10 +87,10 @@ impl PcbApp {
                         if checking {
                             ui.label("Checking connectivity…");
                         }
-                        if let Some(checked) = &state.connectivity {
-                            if let Some(pad) = connectivity(ui, id, &checked.report, &opened.package, checked.revision != revision, tokens.error) {
-                                focus = Some(pad);
-                            }
+                        if let Some(checked) = &state.connectivity
+                            && let Some(pad) = connectivity(ui, id, &checked.report, &opened.package, checked.revision != revision, tokens.error)
+                        {
+                            focus = Some(pad);
                         }
 
                         ui.separator();
