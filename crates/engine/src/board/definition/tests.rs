@@ -1854,6 +1854,9 @@ fn filled_silkscreen_artwork_needs_and_keeps_format_23() {
         shape.artwork[0].graphic = Graphic { geometry, stroke_nm: 0, fill: Fill::Solid };
         shape.validate().unwrap();
         assert!(shape.artwork[0].graphic.paths().iter().all(|path| !shape.artwork[0].fill_triangles(path).is_empty()));
+        shape.artwork[0].graphic.fill = Fill::None;
+        shape.format = CURRENT_FORMAT.into();
+        assert_eq!(shape.validate().unwrap_err(), "Artwork without a fill needs a stroke width above zero");
     }
 }
 

@@ -559,14 +559,16 @@ impl Artwork {
         super::user_artwork::fill_triangles(distinct).unwrap_or_default()
     }
 
-    /// Check a fill against what a footprint can hold. Unfilled artwork passes; its geometry is
-    /// checked with the rest of the definition.
-    /// A solid fill needs a closed silkscreen shape within the footprint bounds whose outline does not cross itself; its stroke may be zero.
+    /// Check a fill against what a footprint can hold. Unfilled artwork needs a stroke, or
+    /// nothing of it would be drawn; its geometry is checked with the rest of the definition.
+    /// A solid fill needs a closed silkscreen shape within the footprint bounds whose outline
+    /// does not cross itself; its stroke may be zero.
     /// Other layers, open shapes and non-solid fills are refused with [`FILL_REFUSAL`] and the
     /// artwork's actual purpose and shape.
     pub(crate) fn validate_fill(&self) -> Result<(), String> {
         use crate::library_graphics::Fill;
         match self.graphic.fill {
+            Fill::None if self.graphic.stroke_nm == 0 => Err("Artwork without a fill needs a stroke width above zero".into()),
             Fill::None => Ok(()),
             Fill::Background => Err(format!("{FILL_REFUSAL}, and only with solid fill")),
             Fill::Solid if !self.can_fill() => Err(format!("{FILL_REFUSAL}; this is {}", self.describe())),

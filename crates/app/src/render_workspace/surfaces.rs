@@ -108,7 +108,7 @@ pub(super) fn visit(
                         points => points,
                     };
                     let ink = SilkInk { stock: &stock, drills: &drills, max_drill, z: silk_z, side, layer: silk.id, chord_nm };
-                    visit_filled_silk(outline, &ink, "footprint", &mut emit)?;
+                    visit_filled_silk(outline, &ink, FillOwner::Footprint, &mut emit)?;
                     if artwork.stroke_nm.is_some_and(|width| width <= 0) {
                         continue;
                     }
@@ -135,7 +135,7 @@ pub(super) fn visit(
                 }
                 if drawing.filled {
                     let ink = SilkInk { stock: &stock, drills: &drills, max_drill, z: silk_z, side, layer: drawing.layer, chord_nm };
-                    visit_filled_silk(&drawing.points, &ink, "board", &mut emit)?;
+                    visit_filled_silk(&drawing.points, &ink, FillOwner::Board, &mut emit)?;
                     if drawing.stroke_nm.is_none() {
                         continue;
                     }
@@ -163,20 +163,73 @@ struct SilkInk<'a> {
     chord_nm: i64,
 }
 
-/// Emit one filled silkscreen polygon of distinct points. A polygon wholly on the board and clear
-/// of drills uses its display triangulation directly; any other is clipped to the board and its
-/// drills first. `owner` names the board drawing or footprint artwork in a geometry error.
-fn visit_filled_silk(points: &[Point], ink: &SilkInk<'_>, owner: &str, emit: &mut impl FnMut(Material, uuid::Uuid, [Vec3; 3])) -> Result<()> {
-    let points: Vec<_> = points.iter().copied().map(|point| BoardPoint(board1_xy(point))).collect();
+/// Footprint fills narrower than this on average are left out of the 3D face. Rounding a turned
+/// placement to whole nanometres can fold an outline this thin, and no ink of that width prints.
+const MIN_FILL_WIDTH_NM: f64 = 1_000.;
+
+/// Who drew a filled silkscreen polygon.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FillOwner {
+    /// A board drawing, whose points are exactly as authored and validated.
+    Board,
+    /// Footprint artwork, whose points were rounded after placement.
+    Footprint,
+}
+
+impl FillOwner {
+    /// The owner's name in a geometry error.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Board => "board",
+            Self::Footprint => "footprint",
+        }
+    }
+}
+
+/// Emit one filled silkscreen polygon. A polygon wholly on the board and clear of drills uses its
+/// display triangulation directly; any other is clipped to the board and its drills first.
+/// Repeated points are dropped. A footprint fill that placement rounding collapsed emits nothing
+/// instead of failing the whole board face; a board drawing still reports its geometry error.
+fn visit_filled_silk(points: &[Point], ink: &SilkInk<'_>, owner: FillOwner, emit: &mut impl FnMut(Material, uuid::Uuid, [Vec3; 3])) -> Result<()> {
+    let mut outline: Vec<_> = points.iter().copied().map(board1_xy).collect();
+    outline.dedup();
+    while outline.len() > 1 && outline.first() == outline.last() {
+        outline.pop();
+    }
+    if owner == FillOwner::Footprint && collapsed(&outline) {
+        return Ok(());
+    }
+    let points: Vec<_> = outline.into_iter().map(BoardPoint).collect();
     if let Some(mesh) = contained_polygon_mesh(&points, ink.stock, ink.drills, ink.max_drill)? {
         visit_mesh(mesh, ink.z, ink.side, Material::Silkscreen, ink.layer, emit);
         return Ok(());
     }
+    // The authored shape was checked before placement, so only rounding can have folded it.
+    if owner == FillOwner::Footprint && polygon_triangles(&points).is_err() {
+        return Ok(());
+    }
     let path = OutlinePath { points, closed: true };
     let clipped = clip_ink(planar_outline(&[path])?, ink.stock, ink.drills, ink.max_drill)
-        .map_err(|error| explain(error, &format!("clip filled {owner} silkscreen")))?;
+        .map_err(|error| explain(error, &format!("clip filled {} silkscreen", owner.label())))?;
     visit_region(&clipped, ink.z, ink.side, Material::Silkscreen, ink.layer, ink.chord_nm, emit)
-        .map_err(|error| explain(error, &format!("mesh filled {owner} silkscreen")))
+        .map_err(|error| explain(error, &format!("mesh filled {} silkscreen", owner.label())))
+}
+
+/// Whether an outline has no printable interior: fewer than three points, or an area below
+/// [`MIN_FILL_WIDTH_NM`] times the longer side of its bounds.
+fn collapsed(outline: &[[i64; 2]]) -> bool {
+    let [origin, _, _, ..] = outline else { return true };
+    let local = |point: &[i64; 2]| [(point[0] - origin[0]) as f64, (point[1] - origin[1]) as f64];
+    let (mut doubled, mut low, mut high) = (0_f64, [0_f64; 2], [0_f64; 2]);
+    for (a, b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+        let (a, b) = (local(a), local(b));
+        doubled += a[0] * b[1] - a[1] * b[0];
+        for axis in 0..2 {
+            low[axis] = low[axis].min(a[axis]);
+            high[axis] = high[axis].max(a[axis]);
+        }
+    }
+    doubled.abs() * 0.5 < MIN_FILL_WIDTH_NM * (high[0] - low[0]).max(high[1] - low[1])
 }
 
 /// Identify which visual operation failed while preserving the geometry error code.
@@ -599,5 +652,46 @@ mod tests {
             mask_triangles.iter().any(|tri| point_in_triangle(chord_mid.0, chord_mid.1, tri)),
             "curved mask opening should keep solder mask intact at the chord midpoint {chord_mid:?}"
         );
+    }
+
+    /// Fill one polygon on a 10 mm square face with a drill at (5, 5) mm and return its triangles.
+    fn fill_triangles(points: &[(i64, i64)], owner: FillOwner) -> Result<usize> {
+        let stock = Regions::polygon(&[[-1_000_000, -1_000_000], [9_000_000, -1_000_000], [9_000_000, 9_000_000], [-1_000_000, 9_000_000]])?;
+        let drills = BTreeSet::from([([5_000_000, 5_000_000], 1_000_000)]);
+        let ink = SilkInk {
+            stock: &stock,
+            drills: &drills,
+            max_drill: 1_000_000,
+            z: 1.,
+            side: Side::Front,
+            layer: uuid::Uuid::from_u128(1),
+            chord_nm: 10_000,
+        };
+        // Points are given in the face frame, whose Y axis is the reverse of the board's.
+        let points: Vec<_> = points.iter().map(|&(x_nm, y_nm)| Point { x_nm, y_nm: -y_nm }).collect();
+        let mut count = 0;
+        visit_filled_silk(&points, &ink, owner, &mut |material, _, _| {
+            assert!(material == Material::Silkscreen);
+            count += 1;
+        })?;
+        Ok(count)
+    }
+
+    /// Footprint fills collapsed by placement rounding are left out without failing the face, both
+    /// clear of the drill and across it, and repeated points do not stop a printable fill.
+    #[test]
+    fn collapsed_footprint_fills_leave_the_face_intact() {
+        for at in [0, 4_700_000] {
+            let sliver = [(1, 1), (1, 1), (707_108, 707_105), (707_107, 707_106)].map(|(x, y)| (x + at, y + at));
+            assert!(matches!(fill_triangles(&sliver, FillOwner::Footprint), Ok(0)), "sliver at {at}");
+            assert!(matches!(fill_triangles(&sliver[..3], FillOwner::Footprint), Ok(0)), "two points at {at}");
+            // A bow tie with area left on one side stands in for an outline that rounding folded.
+            let folded = [(0, 0), (600_000, 600_000), (600_000, 0), (0, 300_000)].map(|(x, y)| (x + at, y + at));
+            assert!(matches!(fill_triangles(&folded, FillOwner::Footprint), Ok(0)), "folded at {at}");
+            let square = [(0, 0), (0, 0), (2_000_000, 0), (2_000_000, 2_000_000), (0, 2_000_000), (0, 0)].map(|(x, y)| (x + at, y + at));
+            for owner in [FillOwner::Footprint, FillOwner::Board] {
+                assert!(matches!(fill_triangles(&square, owner), Ok(count) if count >= 2), "square at {at}");
+            }
+        }
     }
 }

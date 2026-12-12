@@ -6,6 +6,9 @@ use pcbcraft_chrome::{automation, controls};
 /// Shown below the reference offset fields when the default pad clearance trims the reference.
 pub(super) const REFERENCE_CLIPPED: &str = "This reference may violate the default pad clearance";
 
+/// Shown below Fill when None is chosen for artwork whose stroke is zero, which Apply refuses.
+pub(super) const UNFILLED_NEEDS_STROKE: &str = "Set a stroke above 0 mm to remove the fill";
+
 #[derive(Debug)]
 pub(super) struct Draft {
     pub(super) revision: u64,
@@ -235,7 +238,9 @@ impl Draft {
     /// or polyline. Artwork that is already filled shows it too, so a fill that its layer or shape
     /// no longer allows can be cleared; Apply refuses such a fill with the reason. The choice is
     /// published as `{scope}:field:artwork.graphic.fill`, with `:none` and `:solid` options,
-    /// matching the generic field handles. Other selections show nothing.
+    /// matching the generic field handles. Choosing None for artwork without a stroke shows
+    /// [`UNFILLED_NEEDS_STROKE`], since nothing of it would be left to draw. Other selections
+    /// show nothing.
     fn footprint_fill(&mut self, ui: &mut Ui, scope: &str) {
         let Some(artwork) =
             self.value.get("artwork").and_then(|artwork| serde_json::from_value::<pcbcraft_engine::board::definition::Artwork>(artwork.clone()).ok())
@@ -255,6 +260,13 @@ impl Draft {
             &options,
             &format!("{scope}:field:artwork.graphic.fill"),
         );
+        if fill == "none" {
+            // Read the stroke as typed; text that is not a length has its own error on Apply.
+            let mut stroke = self.value["artwork"]["graphic"]["stroke_nm"].clone();
+            if resolve(&mut stroke, &self.numbers, ".artwork.graphic.stroke_nm").is_ok() && stroke == 0 {
+                controls::warning(ui, "library:fill-needs-stroke", UNFILLED_NEEDS_STROKE);
+            }
+        }
     }
 
     /// Use parsed dimensions to initialize a land without consuming the user's buffered text.
@@ -1035,15 +1047,20 @@ mod fill_form_tests {
         schematic::Point,
     };
 
-    /// A footprint draft holding one pin-1 triangle, with the Properties form for it.
+    /// A footprint draft holding one outlined pin-1 triangle, with the Properties form for it.
     fn triangle_form(purpose: GraphicPurpose, closed: bool) -> (Session, Harness<'static, Draft>) {
+        styled_triangle_form(purpose, closed, 120_000, Fill::None)
+    }
+
+    /// Like [`triangle_form`], with an explicit stroke width and fill.
+    fn styled_triangle_form(purpose: GraphicPurpose, closed: bool, stroke_nm: i64, fill: Fill) -> (Session, Harness<'static, Draft>) {
         let mut session = Session::new(Item::new(Kind::Footprint).unwrap(), false).unwrap();
         let points = vec![
             Point { x_nm: -1_700_000, y_nm: -1_500_000 },
             Point { x_nm: -1_100_000, y_nm: -1_500_000 },
             Point { x_nm: -1_700_000, y_nm: -900_000 },
         ];
-        let graphic = Graphic { geometry: Geometry::Polyline { points, closed }, stroke_nm: 120_000, fill: Fill::None };
+        let graphic = Graphic { geometry: Geometry::Polyline { points, closed }, stroke_nm, fill };
         session.execute(session.revision(), Action::Insert { primitive: Primitive::Artwork { artwork: Artwork::new(purpose, graphic) } }).unwrap();
         let id = *session.snapshot().objects.keys().next_back().unwrap();
         let draft = Draft::new(&session.snapshot(), Some(id), session.revision());
@@ -1073,5 +1090,31 @@ mod fill_form_tests {
             let (_, h) = triangle_form(purpose, closed);
             assert!(h.query_by_role_and_label(egui::Role::ComboBox, "Fill").is_none(), "{purpose:?} closed={closed}");
         }
+    }
+
+    /// A solid mark without a stroke cannot simply lose its fill: choosing None asks for a stroke
+    /// beside the control and Apply names the same requirement, until a positive width is typed.
+    /// A mark that has a stroke keeps it and shows no warning.
+    #[test]
+    fn clearing_a_fill_without_a_stroke_asks_for_one() {
+        let (mut session, mut h) = styled_triangle_form(GraphicPurpose::Silkscreen, true, 0, Fill::Solid);
+        assert!(h.query_by_label(UNFILLED_NEEDS_STROKE).is_none());
+        h.state_mut().value["artwork"]["graphic"]["fill"] = json!("none");
+        h.run();
+        h.get_by_label(UNFILLED_NEEDS_STROKE);
+        let error = session.execute(session.revision(), h.state().action().unwrap()).unwrap_err();
+        assert!(error.contains("needs a stroke width above zero"), "{error}");
+
+        h.state_mut().numbers.insert(".artwork.graphic.stroke_nm".into(), ("0".into(), "0.12".into()));
+        h.run();
+        assert!(h.query_by_label(UNFILLED_NEEDS_STROKE).is_none());
+        session.execute(session.revision(), h.state().action().unwrap()).unwrap();
+        let Primitive::Artwork { artwork } = session.snapshot().objects.values().next_back().unwrap().clone() else { panic!("expected artwork") };
+        assert_eq!((artwork.graphic.fill, artwork.graphic.stroke_nm), (Fill::None, 120_000));
+
+        let (_, mut h) = styled_triangle_form(GraphicPurpose::Silkscreen, true, 120_000, Fill::Solid);
+        h.state_mut().value["artwork"]["graphic"]["fill"] = json!("none");
+        h.run();
+        assert!(h.query_by_label(UNFILLED_NEEDS_STROKE).is_none());
     }
 }
