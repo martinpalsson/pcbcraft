@@ -221,10 +221,12 @@ In the Manufacturing workspace, **Review → Package → Check connectivity**
 (`toolbar:Package:Check connectivity`) runs the same checker on the package open in
 that pane, against the project's board, without rereading the ZIP or applying the
 8 MiB transport limit. The expected nets are read when the check starts; the copper
-comparison then runs on a background thread on the desktop (inline in the browser), and
-one check runs at a time. The pane lists the verdict, any reasons it is incomplete, and
-one row per open, short and missing pad with the net names and pads; selecting a row
-centers on the first named pad and shows its copper layer. The result is marked out
+comparison then runs on a background thread, and one check runs at a time. The browser
+has no background path for the comparison, so there the command is disabled and its
+tooltip says it needs the desktop app. The pane lists the verdict, any reasons it is
+incomplete, and one row per open, short and missing pad with the net names and pads.
+Selecting a row centers on the first named pad and shows its copper layer; a row whose
+first pad has no plotted copper marks, such as most missing pads, is disabled. The result is marked out
 of date after any design edit, including one made while the check ran, and cleared when
 another package opens; a check still running when another package opens is discarded. Handles are
 `manufacturing:VIEW_ID:connectivity` for the verdict and

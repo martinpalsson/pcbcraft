@@ -365,15 +365,44 @@ fn manufacturing_checks_package_connectivity_through_named_input() {
     let checked = check_package(&mut h, view, &routed, &bytes);
     assert_eq!(checked["report"]["verdict"], "match", "{checked:#}");
     assert!(h.query_by_label_contains("Match · 1 nets").is_some());
+}
 
-    // Opening another package while a check runs leaves no report from the old package,
-    // whichever finishes first.
+/// A check belongs to the package it started on. When another package opens while the check is
+/// still running, its late report is dropped; when the check finished first, opening the other
+/// package clears its report. A held worker fixes each order. Either way the pane can check again.
+#[test]
+fn a_connectivity_report_never_outlives_its_package() {
+    let (mut h, _, _) = connectivity_harness();
+    let dir = tempfile::tempdir().unwrap();
+    let [first, second] = ["first.zip", "second.zip"].map(|name| dir.path().join(name));
+    export_package(&mut h, &first);
+    let bytes = export_package(&mut h, &second);
+    click(&mut h, "Choose workspace");
+    click(&mut h, "Open Manufacturing beside current view");
+    let view = h.state().views.active.id();
+    open_package(&mut h, view, &first);
+
+    // The check is still running when the second package is installed, and reports afterwards.
+    let release = h.state_mut().manufacturing_checks.hold_next();
     live_click(&mut h, "toolbar:Package:Check connectivity");
-    open_package(&mut h, view, &unrouted);
+    assert_eq!(inspect_pane(h.state(), view)["checking"], true);
+    open_package(&mut h, view, &second);
+    let state = inspect_pane(h.state(), view);
+    assert_eq!(state["checking"], true, "the first package's check is still held: {state:#}");
+    assert!(state["connectivity"].is_null(), "{state:#}");
+    drop(release);
     let state = wait_for_pane(&mut h, view, |state| state["checking"] == false);
     assert_eq!(state["checking"], false, "{state:#}");
-    assert!(state["connectivity"].is_null(), "{state:#}");
+    assert!(state["connectivity"].is_null(), "a late report from the first package is dropped: {state:#}");
     assert!(state["error"].is_null(), "{state:#}");
+
+    // The check reports before the first package returns.
+    let checked = check_package(&mut h, view, &second, &bytes);
+    assert_eq!(checked["report"]["verdict"], "mismatch", "{checked:#}");
+    open_package(&mut h, view, &first);
+    let state = inspect_pane(h.state(), view);
+    assert_eq!(state["checking"], false, "{state:#}");
+    assert!(state["connectivity"].is_null(), "opening a package clears the finished report: {state:#}");
 }
 
 /// Manufacturing shows its notices and errors in the same bottom status bar as Schematic and

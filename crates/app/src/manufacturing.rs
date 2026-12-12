@@ -159,8 +159,12 @@ impl PcbApp {
     /// here, at the current revision; the copper comparison, which can take seconds on a large
     /// board, runs on a worker and [`Self::poll_manufacturing`] installs its report. Edits
     /// nothing. Fails, leaving any earlier report, without a project, board, Manufacturing pane
-    /// or open package, or while another check runs.
+    /// or open package, or while another check runs. The browser has no worker for the
+    /// comparison, so it refuses there instead of freezing the page.
     pub(super) fn check_package_connectivity(&mut self, ctx: &egui::Context, id: ViewId) -> Result<(), String> {
+        if crate::IN_BROWSER {
+            return Err(CHECK_NEEDS_DESKTOP.into());
+        }
         if self.manufacturing_checks.busy() {
             return Err("Finish the current connectivity check first.".into());
         }
@@ -274,7 +278,7 @@ impl PcbApp {
             open.push(tool(ToolIcon::Outputs, "Last export", "Open the last saved fabrication ZIP", ready));
         }
         let check = open.len();
-        open.push(tool(ToolIcon::Erc, "Check connectivity", "Check the package copper against the schematic nets", loaded && board && !checking));
+        open.push(check_tool(crate::IN_BROWSER, loaded && board && !checking));
         let view = [
             tool(ToolIcon::Fit, "Fit", "Fit fabrication artwork", loaded),
             RibbonTool {
@@ -348,6 +352,36 @@ impl PcbApp {
     }
 }
 
+/// Why Check connectivity is disabled in the browser.
+const CHECK_NEEDS_DESKTOP: &str = "Check connectivity needs the desktop app";
+
+/// The Check connectivity command, enabled when `ready`. In the browser it is always disabled and
+/// its tooltip and accessible name say why: the comparison would block the page.
+fn check_tool(in_browser: bool, ready: bool) -> RibbonTool<'static> {
+    let description = if in_browser { CHECK_NEEDS_DESKTOP } else { "Check the package copper against the schematic nets" };
+    tool(ToolIcon::Erc, "Check connectivity", description, ready && !in_browser)
+}
+
 fn tool<'a>(icon: ToolIcon, label: &'a str, description: &'static str, enabled: bool) -> RibbonTool<'a> {
     RibbonTool { icon, label, description, shortcut: "", enabled, active: false, menu_check: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The browser disables Check connectivity with its reason, whatever is open; the desktop
+    /// enables it when a package and board are ready and no check runs.
+    #[test]
+    fn check_connectivity_is_disabled_with_a_reason_in_the_browser() {
+        for ready in [false, true] {
+            let browser = check_tool(true, ready);
+            assert!(!browser.enabled);
+            assert_eq!(browser.description, CHECK_NEEDS_DESKTOP);
+            let desktop = check_tool(false, ready);
+            assert_eq!(desktop.enabled, ready);
+            assert_ne!(desktop.description, CHECK_NEEDS_DESKTOP);
+            assert_eq!(desktop.label, browser.label, "the live handle is the same on both");
+        }
+    }
 }
