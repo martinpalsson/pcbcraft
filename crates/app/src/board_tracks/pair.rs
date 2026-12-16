@@ -148,11 +148,6 @@ impl Draft {
         self.changes.last().map_or(self.layer.as_str(), |(_, layer)| layer.as_str())
     }
 
-    /// Whether the last fixed vertex has a via pair, so the route must run straight on from it.
-    fn at_via(&self) -> bool {
-        self.changes.last().is_some_and(|(at, _)| *at + 1 == self.points.len())
-    }
-
     /// Remove the last fixed vertex and any via pair on it; removing the stub's end removes the
     /// join with it. Returns whether a via pair was removed, so the view can return to the layer
     /// before it.
@@ -1537,7 +1532,6 @@ mod tests {
         let fixed = [p(0, 0), p(4_000_000, 0)];
         for radius in [0, 500_000] {
             let sizes = (200_000, 200_000, radius);
-            let via = |to, diagonal_first, free| from_via(&fixed, &[], to, Style { diagonal_first, offset: false, sizes }, free).0;
             let reachable = p(9_000_000, 2_000_000);
             let beside = p(6_000_000, 4_000_000);
             for flipped in [false, true] {
