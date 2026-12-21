@@ -616,6 +616,15 @@ fn convert(
                             if !machining.is_empty() {
                                 imported.report.note("post-machined non-plated holes retained; clearance and fabrication require machining support");
                             }
+                            // A round hole keeps no mask opening of its own, so one wider than the
+                            // drill would be printed over without notice.
+                            let masked = pad.layers.iter().any(|layer| layer.ends_with(".Mask"));
+                            if masked && pad.size_nm.iter().any(|&size| size > drill.size_nm[0]) {
+                                imported.report.note(&format!(
+                                    "footprint {:?}, pad record {}: mask opening wider than its round non-plated hole was left out",
+                                    footprint.reference, pad.record
+                                ));
+                            }
                             definition.non_plated_holes.push(CircularNpth {
                                 center: anchor,
                                 diameter_nm: drill.size_nm[0],
@@ -5070,6 +5079,19 @@ mod tests {
             (pad "" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask")))
         (footprint "Original:Logo" (attr board_only) (layer "B.Cu") (at 35 25) (property "Reference" "LOGO1")
             (fp_line (start 0 0) (end 1 2) (stroke (width 0.12) (type solid)) (layer "B.SilkS"))))"#;
+
+    /// A round non-plated hole keeps no mask opening of its own: an opening wider than the drill
+    /// is named in the report, while one the drill removes anyway is not.
+    #[test]
+    fn a_mask_opening_wider_than_a_round_hole_is_reported() {
+        let note = |source: &str| {
+            let imported = import(super::super::import(MECHANICAL_SCHEMATIC, "Mounting").unwrap(), source).unwrap();
+            imported.report.notes().any(|(note, _)| note.contains("mask opening wider than its round non-plated hole"))
+        };
+        assert!(!note(MECHANICAL_BOARD));
+        assert!(note(&MECHANICAL_BOARD.replace("(size 2 2) (drill 2)", "(size 3 3) (drill 2)")));
+        assert!(!note(&MECHANICAL_BOARD.replace("(size 2 2) (drill 2) (layers \"*.Cu\" \"*.Mask\")", "(size 3 3) (drill 2) (layers \"*.Cu\")")));
+    }
 
     /// Preserve two independent user layers, private text, solid fills and an ordinary footprint arc.
     #[test]
