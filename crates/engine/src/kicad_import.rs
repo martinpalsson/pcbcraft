@@ -482,7 +482,19 @@ fn import_sheet(
             Vec::new()
         }
     };
-    refuse_unjoined_contacts(&schematic, &segments, &converted, &pins, (&interface_pins, &interface_labels), &mut refusals)?;
+    {
+        // Only the authored wiring counts: the stubs of moved sheet pins are checked on their own,
+        // and a moved pin still meets its wiring where the file put it.
+        let authored = if moved.is_empty() {
+            segments.clone()
+        } else {
+            let wires = &schematic.wires[..schematic.wires.len().saturating_sub(moved.len())];
+            wiring::segments(&wires.iter().map(|w| w.points.clone()).collect::<Vec<_>>()).unwrap_or_default()
+        };
+        let mut ports = interface_pins.clone();
+        ports.extend(moved.iter().map(|pin| pin.from));
+        refuse_unjoined_contacts(&schematic, &authored, &converted, &pins, (&ports, &interface_labels), &mut refusals)?;
+    }
     if !flags.is_empty() && segments.len() <= MAX_WIRE_PIECES {
         let interfaces = hierarchical.then_some(FlagInterfaces { pins: &interface_pins, labels: &interface_labels });
         match flags_that_join(&schematic, &flags, &segments, &converted, &pins, interfaces.as_ref())? {
