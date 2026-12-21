@@ -1,8 +1,7 @@
 //! KiCad's wires as native wire routes, and KiCad's nets worked out from the file alone.
 //!
-//! KiCad draws wires as loose segments. Their ends connect where they meet, and a label or a
-//! junction dot connects anywhere on them. A wire end or pin that lands on another wire's middle
-//! does not connect, nor does a crossing without a dot. Native wires are routes between
+//! KiCad draws wires as loose segments that connect where an end, a pin, a label or a junction
+//! dot lies on them; crossings without a dot stay apart. Native wires are routes between
 //! explicit endpoints. [`plan`] splits KiCad's segments at every point that connects, then joins
 //! runs through plain bends back into one route each. [`kicad_nets`] works out which pins KiCad
 //! connects, independently of the native model, so the import can check the result.
@@ -45,25 +44,14 @@ pub(super) fn segments(wires: &[Vec<Point>]) -> Result<Vec<Segment>, Vec<(Point,
     if diagonal.is_empty() { Ok(out.into_iter().collect()) } else { Err(diagonal) }
 }
 
-/// Split every segment at each point in `cuts` (labels and junction dots) that lies inside it,
-/// plus the ends of the other segments on its own line. A crossing segment's end that lands
-/// inside it does not split it: KiCad leaves that end unconnected without a junction dot, and
-/// the crossing end still meets the segment's own ends where they coincide. Overlapping runs
-/// on one line are merged first, since every point inside them is shared; points are indexed
-/// by line, so the work follows the number of segments and points rather than their product.
+/// Split every segment at each point in `cuts` that lies inside it, plus every other segment's
+/// end that does: the pieces connect there in KiCad. Overlapping runs on one line are merged
+/// first, since every point inside them is shared; points are indexed by line, so the work
+/// follows the number of segments and points rather than their product.
 pub(super) fn split(segments: &[Segment], cuts: &BTreeSet<Point>) -> Vec<Segment> {
     let mut on_x: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     let mut on_y: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
-    for &(a, b) in segments {
-        for p in [a, b] {
-            if a.x_nm == b.x_nm {
-                on_x.entry(p.x_nm).or_default().insert(p.y_nm);
-            } else {
-                on_y.entry(p.y_nm).or_default().insert(p.x_nm);
-            }
-        }
-    }
-    for p in cuts {
+    for p in segments.iter().flat_map(|(a, b)| [*a, *b]).chain(cuts.iter().copied()) {
         on_x.entry(p.x_nm).or_default().insert(p.y_nm);
         on_y.entry(p.y_nm).or_default().insert(p.x_nm);
     }
@@ -92,6 +80,45 @@ pub(super) fn split(segments: &[Segment], cuts: &BTreeSet<Point>) -> Vec<Segment
     }
     out.sort();
     out
+}
+
+/// The points of `contacts` (wire ends and pins) that lie strictly inside a wire's middle where
+/// KiCad does not connect them: no point of `cuts` (a junction dot or label) is there and no
+/// wire on that line ends there. KiCad joins a wire's middle only at a dot or a label, while
+/// the native model joins anything that lands on a wire, so such a file can't be imported
+/// exactly. A wire end inside a run on its own line overlaps it, which KiCad joins, so only
+/// the crossing line counts. Lines are indexed, so the work follows the number of segments and
+/// points rather than their product. Returned in order, each point once.
+pub(super) fn unjoined_contacts(segments: &[Segment], contacts: &BTreeSet<Point>, cuts: &BTreeSet<Point>) -> Vec<Point> {
+    // Per line: the merged runs along it, and every point where a wire on it ends.
+    let mut vertical: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    let mut horizontal: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    let mut ends_x: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    let mut ends_y: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    for &(a, b) in segments {
+        if a.x_nm == b.x_nm {
+            vertical.entry(a.x_nm).or_default().push((a.y_nm, b.y_nm));
+            ends_x.entry(a.x_nm).or_default().extend([a.y_nm, b.y_nm]);
+        } else {
+            horizontal.entry(a.y_nm).or_default().push((a.x_nm, b.x_nm));
+            ends_y.entry(a.y_nm).or_default().extend([a.x_nm, b.x_nm]);
+        }
+    }
+    let vertical: BTreeMap<i64, Vec<(i64, i64)>> = vertical.into_iter().map(|(line, mut runs)| (line, merged(&mut runs))).collect();
+    let horizontal: BTreeMap<i64, Vec<(i64, i64)>> = horizontal.into_iter().map(|(line, mut runs)| (line, merged(&mut runs))).collect();
+    // Whether `along` is strictly inside a run on `line` where no wire on that line ends.
+    let inside = |runs: &BTreeMap<i64, Vec<(i64, i64)>>, ends: &BTreeMap<i64, BTreeSet<i64>>, line: i64, along: i64| {
+        let ended = ends.get(&line).is_some_and(|ends| ends.contains(&along));
+        // Runs are ordered and apart, so only the last run starting before the point can hold it.
+        let holding = runs.get(&line).and_then(|runs| runs[..runs.partition_point(|&(start, _)| start < along)].last());
+        !ended && holding.is_some_and(|&(_, end)| along < end)
+    };
+    contacts
+        .iter()
+        .copied()
+        .filter(|p| !cuts.contains(p))
+        .filter(|p| inside(&vertical, &ends_x, p.x_nm, p.y_nm) || inside(&horizontal, &ends_y, p.y_nm, p.x_nm))
+        .collect()
 }
 
 /// Overlapping or touching runs on one line as single runs, in order.

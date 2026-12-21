@@ -482,6 +482,7 @@ fn import_sheet(
             Vec::new()
         }
     };
+    refuse_unjoined_contacts(&schematic, &segments, &converted, &pins, (&interface_pins, &interface_labels), &mut refusals)?;
     if !flags.is_empty() && segments.len() <= MAX_WIRE_PIECES {
         let interfaces = hierarchical.then_some(FlagInterfaces { pins: &interface_pins, labels: &interface_labels });
         match flags_that_join(&schematic, &flags, &segments, &converted, &pins, interfaces.as_ref())? {
@@ -596,10 +597,12 @@ fn file_nets(
                     }
                 }
             }
+            cuts.insert(at);
             contacts.pins.push(((index, number), at));
         }
     }
     for (key, number, at) in extra {
+        cuts.insert(*at);
         contacts.pins.push(((*key, number.clone()), *at));
     }
     for label in &schematic.labels {
@@ -1236,14 +1239,12 @@ impl Builder {
                 .into());
             }
         }
-        // A pin joins a wire only where a wire ends on it, as in KiCad, so pins end routes
-        // but do not split a wire that runs past them.
-        let mut cuts: BTreeSet<Point> = interfaces.keys().copied().collect();
+        let mut cuts: BTreeSet<Point> = pins_at.keys().copied().collect();
+        cuts.extend(interfaces.keys().copied());
         cuts.extend(labels.iter());
         cuts.extend(dots.iter());
         let pieces = wiring::split(segments, &cuts);
         let mut stops = cuts.clone();
-        stops.extend(pins_at.keys());
         stops.extend(no_connects.iter());
 
         // Keep the source's exact pin contacts as explicit edges between terminals.
@@ -1477,6 +1478,46 @@ impl<'a> LibraryPins<'a> {
     }
 }
 
+/// Refuse every wire end and converted pin that lies on another wire's middle without a
+/// junction dot or label there. KiCad leaves it unconnected, but a native wire joins what
+/// lands on it, so the file can't be imported exactly. Each refusal names the point; a pin
+/// also names its part. Sheet pins and hierarchical labels join anywhere, like labels.
+///
+/// # Errors
+///
+/// Fails when a placed pin lies out of range.
+fn refuse_unjoined_contacts(
+    schematic: &Schematic,
+    segments: &[wiring::Segment],
+    converted: &BTreeMap<&str, symbols::Converted>,
+    pins: &LibraryPins,
+    (interface_pins, interface_labels): (&[Point], &[(String, Point)]),
+    refusals: &mut Refusals,
+) -> Result<(), CommandError> {
+    let mm = |p: Point| format!("({} mm, {} mm)", exact_mm(p.x_nm), exact_mm(p.y_nm));
+    let mut cuts: BTreeSet<Point> = schematic.junctions.iter().map(|m| m.at).collect();
+    cuts.extend(schematic.labels.iter().map(|label| label.at));
+    cuts.extend(interface_pins.iter().copied());
+    cuts.extend(interface_labels.iter().map(|(_, at)| *at));
+    let ends: BTreeSet<Point> = segments.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    for at in wiring::unjoined_contacts(segments, &ends, &cuts) {
+        refusals.add(format!("a wire ends on another wire's middle at {} without a junction dot, which KiCad leaves unconnected", mm(at)));
+    }
+    let mut pin_points: BTreeMap<Point, Vec<String>> = BTreeMap::new();
+    for symbol in schematic.symbols.iter().filter(|symbol| converted.contains_key(symbol.lib_symbol.as_str())) {
+        for (number, at) in pins_of(symbol, pins)? {
+            pin_points.entry(at).or_default().push(format!("{} pin {number}", symbol.reference));
+        }
+    }
+    let wanted: BTreeSet<Point> = pin_points.keys().copied().collect();
+    for at in wiring::unjoined_contacts(segments, &wanted, &cuts) {
+        for pin in pin_points.get(&at).into_iter().flatten() {
+            refusals.add(format!("{pin} sits on a wire's middle at {} without a junction dot, which KiCad leaves unconnected", mm(at)));
+        }
+    }
+    Ok(())
+}
+
 /// A placed symbol's pins and where KiCad connects them, from its library symbol's normal body
 /// style: the common unit's pins and the placed unit's. Fails when a pin lies out of range.
 fn pins_of(symbol: &PlacedSymbol, pins: &LibraryPins) -> Result<Vec<(String, Point)>, CommandError> {
@@ -1638,6 +1679,7 @@ fn check_nets(
         let power = converted.get(symbol.lib_symbol.as_str()).and_then(|c| c.power_terminal.clone());
         for (number, at) in &p.pins {
             contacts.pins.push(((part, number.clone()), *at));
+            cuts.insert(*at);
             if power.as_deref() == Some(number.as_str())
                 && let Some(value) = symbol.property("Value")
             {

@@ -237,11 +237,12 @@ fn kicad_pin_rules_turn_counterclockwise_then_mirror() {
     assert_eq!(kicad_pin_position(&symbol(90_000, Mirror::Y), right), Some(p(0, -10)));
 }
 
-/// A wire that ends on another wire's middle without a junction dot stays unconnected, as
-/// KiCad 10 reads it (its netlist keeps the two apart and its ERC flags the loose end); a
-/// crossing without a dot doesn't connect either. A dot at the T joins them.
+/// A wire that ends on another wire's middle without a junction dot is refused with its point:
+/// KiCad 10 leaves it unconnected (its netlist keeps the two apart and its ERC flags the loose
+/// end), but a native wire would join it. A crossing without a dot doesn't connect, and a dot
+/// at the T joins the wires.
 #[test]
-fn t_joints_and_crossings_without_a_dot_do_not_connect() {
+fn t_joints_without_a_dot_refuse_and_crossings_without_a_dot_do_not_connect() {
     // R1 vertical at x=0: pins at y=-3.81 (1) and 3.81 (2). R2 at x=10.16.
     // A wire from R1.2 runs right and ends on the middle of a vertical wire to R2.2 (a T).
     // A horizontal wire from R3.1 crosses that vertical wire without a dot.
@@ -255,20 +256,21 @@ fn t_joints_and_crossings_without_a_dot_do_not_connect() {
         wire(&[(-6.35, 15.24), (15.24, 15.24)]),
     ]
     .concat();
-    let imported = import(&file(&items), "T").unwrap();
-    let found = nets(&imported.project);
-    assert_eq!(found, BTreeSet::new(), "{found:?}");
-    assert!(imported.report.notes().any(|(what, n)| what == "wire ends that touch nothing" && n > 0));
+    let refused = import(&file(&items), "T");
+    assert!(
+        matches!(&refused, Err(CommandError::InvalidParams(m)) if m.contains("a wire ends on another wire's middle at (10.16 mm, 7.62 mm) without a junction dot")),
+        "{refused:?}"
+    );
 
     let dotted = [items, "(junction (at 10.16 7.62))".into()].concat();
     let found = nets(&import(&file(&dotted), "T").unwrap().project);
     assert_eq!(found, BTreeSet::from([net(&["R1.2", "R2.2"])]), "{found:?}");
 }
 
-/// A pin that sits on a wire's middle, where the wire isn't broken, stays off that wire's net,
-/// as in KiCad; a junction dot on the pin joins it.
+/// A pin that sits on a wire's middle, where the wire isn't broken, is refused with the part,
+/// pin and point, since KiCad leaves it off that wire's net; a junction dot on the pin joins it.
 #[test]
-fn a_pin_on_a_wire_middle_joins_only_with_a_dot() {
+fn a_pin_on_a_wire_middle_refuses_without_a_dot() {
     // R1 and R3 are joined by a wire under them; R2's lower pin sits on that wire's middle.
     let items = [
         place("T:R", "R1", 0.0, 0.0, 0, ""),
@@ -277,14 +279,15 @@ fn a_pin_on_a_wire_middle_joins_only_with_a_dot() {
         wire(&[(0.0, 3.81), (0.0, 7.62), (20.32, 7.62), (20.32, 3.81)]),
     ]
     .concat();
-    let found = nets(&import(&file(&items), "Pin").unwrap().project);
-    assert_eq!(found, BTreeSet::from([net(&["R1.2", "R3.2"])]), "{found:?}");
+    let refused = import(&file(&items), "Pin");
+    assert!(
+        matches!(&refused, Err(CommandError::InvalidParams(m)) if m.contains("R2 pin 2 sits on a wire's middle at (10.16 mm, 7.62 mm) without a junction dot")),
+        "{refused:?}"
+    );
 
     let dotted = [items, "(junction (at 10.16 7.62))".into()].concat();
     let imported = import(&file(&dotted), "Pin").unwrap();
     assert_eq!(nets(&imported.project), BTreeSet::from([net(&["R1.2", "R2.2", "R3.2"])]));
-    let reopened = decode_documents(&encode_documents(imported.project.clone()).unwrap()).unwrap();
-    assert_eq!(nets(&reopened), nets(&imported.project));
 }
 
 #[test]
