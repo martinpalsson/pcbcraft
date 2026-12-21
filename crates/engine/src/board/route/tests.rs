@@ -1776,3 +1776,49 @@ fn named_head_blocker_is_reported_for_the_refusal() {
         assert!(blocker.starts_with(&id), "{mode:?}: the refusal names a pad of the footprint: {plan:?}");
     }
 }
+
+/// A gesture via dropped within clearance of front copper of another net is refused the same
+/// way in every mode, naming that copper as the start blocker, even when the route continues
+/// on the back; the same via at a legal distance lets every mode reach (#1927).
+#[test]
+fn a_fixed_via_too_close_to_front_copper_blocks_every_mode_alike() {
+    let s = board();
+    let layers = copper_layers(&s);
+    let (front, back) = (layers[0], layers[1]);
+    let q = query(&s);
+    let pad_contour = q.objects().iter().find(|o| o.name == "footprint-6:1").unwrap().contour.clone();
+    let centre = pad(&s, "footprint-6", "1");
+    const VIA: i64 = 600_000;
+    // Slide a via out to the left of the pad until its copper is `gap` away from the pad's.
+    let via_at = |gap: f64| {
+        let mut x = centre.x_nm;
+        loop {
+            x -= 1_000;
+            let at = p(x, centre.y_nm);
+            if Contour::capsule(at, at, VIA as f64 / 2.).gap(&pad_contour) >= gap {
+                return at;
+            }
+        }
+    };
+    let modes = [Mode::Walkaround, Mode::Highlight, Mode::Shove, Mode::ShoveVias];
+    for (gap, legal) in [(100_000., false), (300_000., true)] {
+        let at = via_at(gap);
+        let start = p(at.x_nm - 3_000_000, at.y_nm);
+        for mode in modes {
+            let mut req = request(&s, at, p(at.x_nm, at.y_nm - 3_000_000));
+            req.mode = mode;
+            req.layer = back;
+            req.origin = Some((start, front));
+            req.fixed = vec![FixedCopper::Segment { start, end: at, layer: front, width_nm: WIDTH }, FixedCopper::Via { at, diameter_nm: VIA }];
+            let budget = mode.default_probe_budget();
+            let result = s.plan_route(&q, &req, budget, &|| false).unwrap();
+            if legal {
+                assert!(!result.start_blocked, "{mode:?} at {gap}: {result:?}");
+            } else {
+                assert!(result.start_blocked, "{mode:?} at {gap}: {result:?}");
+                assert_eq!(result.start_blocker.as_deref(), Some("footprint-6:1"), "{mode:?}");
+                assert_eq!(result.points, vec![at], "{mode:?}");
+            }
+        }
+    }
+}

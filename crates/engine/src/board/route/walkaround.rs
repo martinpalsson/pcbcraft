@@ -478,6 +478,68 @@ impl<'a> Walker<'a> {
         Ok(self.confirm(previous.to_vec()).await?.points == previous)
     }
 
+    /// A head-only blocked plan when one of the gesture's fixed vias breaks clearance, crosses
+    /// the board edge clearance or would join distinct nets, naming the first copper it meets as
+    /// the start blocker; `None` when every fixed via is legal. Each via is probed on every
+    /// copper layer, so front-only copper near a via counts even while the route continues on
+    /// the back. Copper the via touches without joining distinct nets is a contact, not an
+    /// obstacle, and copper on the route's or those contacts' nets needs no clearance.
+    ///
+    /// # Errors
+    ///
+    /// [`Stop::Exhausted`] when the budget is spent; [`Stop::Failed`] when the query fails.
+    pub(super) async fn fixed_via_blocked(&mut self, request: &Request) -> Result<Option<Plan>, Stop> {
+        let copper: Vec<Uuid> = {
+            let view = self.query.authority().view().ok_or_else(|| Stop::Failed(CommandError::Unavailable("Board unavailable.".into())))?;
+            view.layers().into_iter().filter(|layer| layer.purpose == crate::board::setup::LayerPurpose::Copper).map(|layer| layer.id).collect()
+        };
+        for piece in &request.fixed {
+            let super::FixedCopper::Via { at, diameter_nm } = *piece else { continue };
+            super::search::yield_unit().await;
+            if self.probes >= self.budget {
+                return Err(Stop::Exhausted);
+            }
+            self.probes += 1;
+            self.progress.store(self.probes, std::sync::atomic::Ordering::Relaxed);
+            let contour = Contour::capsule(at, at, diameter_nm as f64 / 2.);
+            let mut batch = RouteBatch::default();
+            let results = self
+                .query
+                .probe_membership_batched(&contour, &copper, &self.route_nets, self.intended_from, &mut batch)
+                .await
+                .map_err(Stop::Failed)?;
+            let objects = self.query;
+            // The nets the via joins: the route's own and those of copper it touches.
+            let mut own: BTreeSet<usize> = self.route_nets.iter().copied().collect();
+            for decision in results.decisions.iter().filter(|decision| decision.touches && !decision.conflicting_nets) {
+                own.extend(objects[decision.second].intended_nets.iter().copied());
+            }
+            let mut blockers = Vec::new();
+            for decision in &results.decisions {
+                batch.visit().await;
+                let object = &objects[decision.second];
+                let shares_net = !object.intended_nets.is_empty() && object.intended_nets.iter().all(|net| own.contains(net));
+                let violation = decision.conflicting_nets
+                    || (object.mechanical && decision.clearance_violation)
+                    || (!object.mechanical && !decision.touches && !shares_net && decision.gap_nm < decision.clearance_nm as f64);
+                if violation {
+                    blockers.push((decision.second, decision.clearance_nm));
+                }
+            }
+            let baseline = self.query.authority().rules().values;
+            let rules = results.probe_rules.as_ref().map_or(baseline, |rules| rules.hard_values(baseline));
+            if blockers.is_empty() && self.outline.allows_copper(&contour, rules.edge_clearance_nm) {
+                continue;
+            }
+            let blocker = self.named_blocker(&blockers);
+            let mut plan = self.plan(vec![self.head], Outcome::Blocked { last_legal: self.head }, blocker);
+            plan.start_blocked = true;
+            plan.start_blocker = blocker.and_then(|index| self.query.get(index)).map(|object| object.name.clone());
+            return Ok(Some(plan));
+        }
+        Ok(None)
+    }
+
     /// Exactly check the leg `a`–`b` against captured copper and the board outline, charging
     /// one probe unless the same leg was already confirmed. Contact with the head's islands is
     /// exempt unless it joins distinct nets; copper of the route's own single net never becomes
