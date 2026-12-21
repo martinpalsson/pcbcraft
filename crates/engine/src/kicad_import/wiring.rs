@@ -1,7 +1,8 @@
 //! KiCad's wires as native wire routes, and KiCad's nets worked out from the file alone.
 //!
-//! KiCad draws wires as loose segments that connect where an end, a pin, a label or a junction
-//! dot lies on them; crossings without a dot stay apart. Native wires are routes between
+//! KiCad draws wires as loose segments. Their ends connect where they meet, and a label or a
+//! junction dot connects anywhere on them. A wire end or pin that lands on another wire's middle
+//! does not connect, nor does a crossing without a dot. Native wires are routes between
 //! explicit endpoints. [`plan`] splits KiCad's segments at every point that connects, then joins
 //! runs through plain bends back into one route each. [`kicad_nets`] works out which pins KiCad
 //! connects, independently of the native model, so the import can check the result.
@@ -44,14 +45,25 @@ pub(super) fn segments(wires: &[Vec<Point>]) -> Result<Vec<Segment>, Vec<(Point,
     if diagonal.is_empty() { Ok(out.into_iter().collect()) } else { Err(diagonal) }
 }
 
-/// Split every segment at each point in `cuts` that lies inside it, plus every other segment's
-/// end that does: the pieces connect there in KiCad. Overlapping runs on one line are merged
-/// first, since every point inside them is shared; points are indexed by line, so the work
-/// follows the number of segments and points rather than their product.
+/// Split every segment at each point in `cuts` (labels and junction dots) that lies inside it,
+/// plus the ends of the other segments on its own line. A crossing segment's end that lands
+/// inside it does not split it: KiCad leaves that end unconnected without a junction dot, and
+/// the crossing end still meets the segment's own ends where they coincide. Overlapping runs
+/// on one line are merged first, since every point inside them is shared; points are indexed
+/// by line, so the work follows the number of segments and points rather than their product.
 pub(super) fn split(segments: &[Segment], cuts: &BTreeSet<Point>) -> Vec<Segment> {
     let mut on_x: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     let mut on_y: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
-    for p in segments.iter().flat_map(|(a, b)| [*a, *b]).chain(cuts.iter().copied()) {
+    for &(a, b) in segments {
+        for p in [a, b] {
+            if a.x_nm == b.x_nm {
+                on_x.entry(p.x_nm).or_default().insert(p.y_nm);
+            } else {
+                on_y.entry(p.y_nm).or_default().insert(p.x_nm);
+            }
+        }
+    }
+    for p in cuts {
         on_x.entry(p.x_nm).or_default().insert(p.y_nm);
         on_y.entry(p.y_nm).or_default().insert(p.x_nm);
     }

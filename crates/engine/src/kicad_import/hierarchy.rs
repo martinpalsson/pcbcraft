@@ -834,7 +834,8 @@ pub(super) fn source_nets(
         contacts.pins.push((Contact::Interface(label.id), *point));
         contacts.labels.push(("local", name.clone(), *point));
     }
-    cuts.extend(contacts.pins.iter().map(|(_, point)| *point));
+    // Ports and global labels join anywhere on a wire; a pin joins only where a wire ends on it.
+    cuts.extend(contacts.pins.iter().filter(|(contact, _)| matches!(contact, Contact::Global(_) | Contact::Interface(_))).map(|(_, point)| *point));
     Ok(wiring::kicad_nets(&wiring::split(segments, &cuts), &contacts))
 }
 

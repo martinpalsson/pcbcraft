@@ -590,9 +590,10 @@ Wire runs with more than 64 corners, and closed loops of wire, are drawn as
 several joined native wires.
 
 After building the project, the import works out the nets the file describes,
-from its geometry alone (wire ends and pins on wires join, crossings without a
-dot don't, labels and power symbols join by name, a pin every unit shares is one
-pin) and refuses the result if the native project's connections differ. That
+from its geometry alone (wire ends join where they meet and labels and junction
+dots join anywhere on a wire, while a wire end or pin on another wire's middle and
+a crossing without a dot don't, as in KiCad; labels and power symbols join by name,
+a pin every unit shares is one pin) and refuses the result if the native project's connections differ. That
 check uses the same reading of the file as the import, including how a placed
 symbol's rotation and mirror move its pins (turned first, then mirrored, as the
 files observed show). The report counts wire ends that touch nothing, which is

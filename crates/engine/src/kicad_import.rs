@@ -596,12 +596,10 @@ fn file_nets(
                     }
                 }
             }
-            cuts.insert(at);
             contacts.pins.push(((index, number), at));
         }
     }
     for (key, number, at) in extra {
-        cuts.insert(*at);
         contacts.pins.push(((*key, number.clone()), *at));
     }
     for label in &schematic.labels {
@@ -1238,12 +1236,14 @@ impl Builder {
                 .into());
             }
         }
-        let mut cuts: BTreeSet<Point> = pins_at.keys().copied().collect();
-        cuts.extend(interfaces.keys().copied());
+        // A pin joins a wire only where a wire ends on it, as in KiCad, so pins end routes
+        // but do not split a wire that runs past them.
+        let mut cuts: BTreeSet<Point> = interfaces.keys().copied().collect();
         cuts.extend(labels.iter());
         cuts.extend(dots.iter());
         let pieces = wiring::split(segments, &cuts);
         let mut stops = cuts.clone();
+        stops.extend(pins_at.keys());
         stops.extend(no_connects.iter());
 
         // Keep the source's exact pin contacts as explicit edges between terminals.
@@ -1638,7 +1638,6 @@ fn check_nets(
         let power = converted.get(symbol.lib_symbol.as_str()).and_then(|c| c.power_terminal.clone());
         for (number, at) in &p.pins {
             contacts.pins.push(((part, number.clone()), *at));
-            cuts.insert(*at);
             if power.as_deref() == Some(number.as_str())
                 && let Some(value) = symbol.property("Value")
             {
