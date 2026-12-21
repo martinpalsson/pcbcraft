@@ -203,7 +203,9 @@ impl Project {
     }
 
     /// Report each unmarked free end separately. Marking an end suppresses only that warning;
-    /// actual pin connectivity and other ERC/DRC rules remain authoritative.
+    /// actual pin connectivity and other ERC/DRC rules remain authoritative. A marked end that
+    /// another wire, an exact named contact or a bus entry connects is a `no_connect_not_dangling`
+    /// conflict.
     /// Findings `screen` covers are left out.
     pub(super) fn check_wire_no_connects(&self, report: &mut Report, screen: &mut Screen) {
         let graph = self.borrowed_electrical_connectivity();
@@ -233,8 +235,9 @@ impl Project {
                 let Some(wire) = owners.get(&id) else { continue };
                 let target = WireTarget { junction: format!("junction-{id}") };
                 let appearance = WireAppearance { sheet, wire: wire.clone(), at };
-                // A bus entry connects the end it touches, so a mark there conflicts.
-                let rule = if marked { (!free || view.on_bus_entry(at)).then_some("no_connect_not_dangling") } else { Some("dangling_wire") };
+                // Another wire, a label, port or sheet pin exactly on the end, or a bus entry it
+                // touches, connects it, so a mark there conflicts.
+                let rule = if marked { (!dangling || view.on_bus_entry(at)).then_some("no_connect_not_dangling") } else { Some("dangling_wire") };
                 if marked {
                     report.total_markers += 1;
                     if report.markers.len() + report.wire_markers.len() < MAX_FINDINGS {
